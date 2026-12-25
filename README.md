@@ -28,6 +28,19 @@ A busca é feita de dois jeitos ao mesmo tempo: **literalmente pelo nome do arqu
 
 Projeto inspirado no Legendas Brasil.
 
+
+## 🔑 Chaves gratuitas (opcional)
+
+O aplicativo já busca sem chave. Mas com uma **chave gratuita** sua, mais três fontes entram na busca automática dentro do aplicativo: **OpenSubtitles oficial** (limites melhores), **SubDL** e **SubSource**. Não precisa fazer nos três — pode fazer só em um.
+
+**Onde colar no aplicativo (vale pros três):** botão direito num filme → passe o mouse em **"Achar legenda"** → clique em **"Abrir Achar Legenda completo"** → aba **Configurações**. Cole cada chave na sua caixinha e clique em **"Salvar chaves"**. Já vale na próxima busca.
+
+1. **OpenSubtitles:** crie uma conta gratuita em `opensubtitles.com` (Sign Up, confirme pelo e-mail). Logado, clique no seu perfil → **API consumers** → **NEW CONSUMER**, coloque qualquer nome (ex.: Achar Legenda), ative **Allow anonymous** e clique em **Save**. Copie a Api-Key e cole no aplicativo.
+2. **SubDL:** crie uma conta gratuita em `subdl.com`, abra o painel da conta na parte de API (`subdl.com/panel/api`), gere/copie a API key e cole no aplicativo. A conta gratuita dá 2.000 buscas e 50 downloads por dia.
+3. **SubSource:** crie uma conta gratuita em `subsource.net`, abra o seu perfil/painel na aba API (`subsource.net/dashboard/profile`), gere/copie a API key e cole no aplicativo.
+
+> ⚠️ A chave é como uma senha sua: **não compartilhe com ninguém**. Cole só dentro do aplicativo, onde ela fica guardada só no seu computador.
+
 ## Uso responsável
 
 Este aplicativo **não guarda nem distribui nenhuma legenda**: ele apenas procura nos sites públicos de legendas e baixa a que você escolher. Use para conteúdo próprio, liberado ou com permissão. Os créditos das legendas são de quem as criou e dos sites que as hospedam.
