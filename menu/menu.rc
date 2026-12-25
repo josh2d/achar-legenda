@@ -1,0 +1,29 @@
+1 ICON "../app/icon.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,2,5,0
+PRODUCTVERSION 1,2,5,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x2L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "josh2d"
+            VALUE "FileDescription", "Achar Legenda"
+            VALUE "FileVersion", "1.2.5"
+            VALUE "InternalName", "AcharLegenda"
+            VALUE "OriginalFilename", "AcharLegendaMenu-1.2.5.dll"
+            VALUE "ProductName", "Achar Legenda"
+            VALUE "ProductVersion", "1.2.5"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

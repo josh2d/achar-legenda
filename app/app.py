@@ -1,0 +1,948 @@
+"""Achar Legenda v1.2.5 — janela, helper do submenu e download."""
+import json
+import os
+import sys
+import threading
+import webbrowser
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import legendas_core as core
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+INSTALL_DIR = os.path.dirname(APP_DIR)
+CONFIG_PATH = os.path.join(APP_DIR, "config.json")
+ICON_ICO = os.path.join(APP_DIR, "icon.ico")
+ICON_PNG = os.path.join(APP_DIR, "icon.png")
+MENU_DLL = os.path.join(APP_DIR, core.MENU_DLL_NAME)
+CACHE_DIR = os.path.join(INSTALL_DIR, "cache")
+
+
+def load_config():
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_config(cfg):
+    try:
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+
+def process_exe_path():
+    # Se estamos rodando pela reserva (pythonw.exe), é porque o
+    # Windows/antivírus bloqueou o AcharLegenda.exe renomeado;
+    # o item simples do menu deve apontar para quem funciona.
+    if os.path.basename(sys.executable).lower() == core.FALLBACK_EXE_NAME:
+        return sys.executable
+    candidate = core.process_exe_path(INSTALL_DIR)
+    if os.path.isfile(candidate):
+        return candidate
+    return sys.executable
+
+
+def install_menu_with_fallback():
+    """Instala o submenu; se falhar, mantém/restaura o item simples.
+
+    Retorna "submenu" ou "simples". Nunca deixa o usuário sem botão:
+    se nem o item simples der, levanta a exceção dele.
+    """
+    cfg = load_config()
+    try:
+        core.install_submenu(MENU_DLL)
+        mode = "submenu"
+    except Exception as submenu_error:
+        try:
+            core.remove_submenu()
+        except Exception:
+            pass
+        core.install_context_menu(process_exe_path(),
+                                  os.path.join(APP_DIR, "app.py"),
+                                  ICON_ICO)
+        mode = "simples"
+        cfg["menu_fallback_reason"] = str(submenu_error)[:200]
+    cfg["menu_installed"] = True
+    cfg["menu_removed"] = False
+    cfg["menu_mode"] = mode
+    cfg["menu_version"] = core.VERSION
+    save_config(cfg)
+    return mode
+
+
+def remove_menu_everything():
+    core.remove_all_context_menus()
+    cfg = load_config()
+    cfg["menu_installed"] = False
+    cfg["menu_removed"] = True
+    cfg["menu_mode"] = None
+    cfg["menu_version"] = core.VERSION
+    save_config(cfg)
+
+
+def _notice_window(title, heading, body, auto_close_ms=None,
+                   error_text=None):
+    """Avisinho com a logo. Com auto_close_ms, fecha sozinho.
+
+    Se error_text vier, mostra o erro copiável e NÃO fecha sozinho.
+    """
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    root.title(title)
+    root.resizable(False, False)
+    try:
+        if os.path.isfile(ICON_ICO):
+            root.iconbitmap(ICON_ICO)
+    except Exception:
+        pass
+    frame = ttk.Frame(root, padding=(18, 16, 18, 16))
+    frame.pack(fill="both", expand=True)
+    logo = None
+    try:
+        if os.path.isfile(ICON_PNG):
+            logo = tk.PhotoImage(file=ICON_PNG).subsample(4, 4)
+            ttk.Label(frame, image=logo).pack(side="left", anchor="n",
+                                               padx=(0, 14))
+    except Exception:
+        logo = None
+    texts = ttk.Frame(frame)
+    texts.pack(side="left", fill="both", expand=True)
+    ttk.Label(texts, text=heading,
+              font=("Segoe UI", 13, "bold"),
+              foreground="#0b5563").pack(anchor="w")
+    ttk.Label(texts, text=body, font=("Segoe UI", 10),
+              wraplength=380, justify="left").pack(anchor="w", pady=(6, 0))
+    if error_text:
+        box = tk.Text(texts, height=5, width=52, font=("Consolas", 9),
+                      wrap="word")
+        box.insert("1.0", error_text)
+        box.configure(state="disabled")
+        box.pack(fill="x", pady=(10, 0))
+        btns = ttk.Frame(texts)
+        btns.pack(anchor="w", pady=(10, 0))
+
+        def copy_error():
+            root.clipboard_clear()
+            root.clipboard_append(error_text)
+            root.update()
+
+        ttk.Button(btns, text="Copiar erro",
+                   command=copy_error).pack(side="left")
+        ttk.Button(btns, text="Fechar",
+                   command=root.destroy).pack(side="left", padx=8)
+    # Centraliza na tela.
+    root.update_idletasks()
+    width, height = root.winfo_reqwidth(), root.winfo_reqheight()
+    x = (root.winfo_screenwidth() - width) // 2
+    y = (root.winfo_screenheight() - height) // 2
+    root.geometry("+%d+%d" % (x, y))
+    root.lift()
+    root.focus_force()
+    if auto_close_ms:
+        root.after(auto_close_ms, root.destroy)
+        root.bind("<Button-1>", lambda _e: root.destroy())
+        root.bind("<Key>", lambda _e: root.destroy())
+    root.mainloop()
+
+
+def run_install_and_close():
+    """Dois cliques no .exe: instala/atualiza, avisa e fecha sozinho.
+
+    O submenu continua funcionando depois, sem janela/processo aberto.
+    Abrir o executável de propósito é pedido de instalar, mesmo se o
+    submenu tinha sido removido antes.
+    """
+    try:
+        mode = install_menu_with_fallback()
+    except Exception as e:
+        _notice_window(
+            "Achar Legenda",
+            "Não consegui instalar",
+            "O Achar Legenda não conseguiu instalar o item no menu "
+            "do botão direito. O erro está aqui embaixo — você pode "
+            "copiar e me mandar.",
+            error_text=str(e))
+        return 1
+    try:
+        notice_ms = int(os.environ.get("ACHAR_LEGENDA_NOTICE_MS", "3500"))
+    except ValueError:
+        notice_ms = 3500
+    if mode == "submenu":
+        body = ("Pronto! Clique com o botão direito num filme ou "
+                "série e passe o mouse em “Achar legenda”.\n"
+                "Esta janelinha fecha sozinha — o Achar Legenda "
+                "continua funcionando no menu.")
+    else:
+        body = ("Pronto! Clique com o botão direito num filme ou "
+                "série e clique em “Achar legenda”.\n"
+                "Esta janelinha fecha sozinha — o Achar Legenda "
+                "continua funcionando no menu.")
+    _notice_window("Achar Legenda", "✔ Achar Legenda instalado!", body,
+                   auto_close_ms=max(500, notice_ms))
+    return 0
+
+
+def run_submenu_search(video, lang="pt-BR"):
+    """Helper escondido do submenu: busca e grava o cache JSON."""
+    payload, from_cache, elapsed = core.submenu_search(
+        video, lang=lang, config=load_config(), cache_dir=CACHE_DIR)
+    print(json.dumps({
+        "status": payload.get("status"),
+        "items": len(payload.get("items") or []),
+        "from_cache": from_cache,
+        "elapsed_s": round(elapsed, 2),
+        "cache": core.submenu_cache_path(CACHE_DIR, video, lang),
+    }, ensure_ascii=False))
+    return 0
+
+
+def run_download_cached(cache_path, index):
+    """Baixa a legenda escolhida no submenu (fora do Explorer)."""
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    cache_abs = os.path.abspath(cache_path)
+    if os.path.dirname(cache_abs) != os.path.abspath(CACHE_DIR):
+        return 2  # só aceita cache da pasta do próprio app
+    payload = core.read_submenu_cache(cache_abs)
+    items = (payload or {}).get("items") or []
+    if not payload or not (0 <= index < len(items)):
+        return 2
+    video = payload.get("video") or ""
+    result = dict(items[index])
+    parsed = core.parse_filename(video)
+    if result.get("season") is None:
+        result["season"] = parsed.get("season")
+        result["episode"] = parsed.get("episode")
+    config = load_config()
+
+    root = tk.Tk()
+    root.withdraw()
+    root.title("Achar Legenda")
+    try:
+        if os.path.isfile(ICON_ICO):
+            root.iconbitmap(ICON_ICO)
+    except Exception:
+        pass
+    dest_srt = os.path.splitext(video)[0] + ".srt"
+    if os.path.exists(dest_srt) and not messagebox.askyesno(
+            "Já existe uma legenda",
+            "Já existe:\n%s\n\nQuer substituir?"
+            % os.path.basename(dest_srt)):
+        root.destroy()
+        return 0
+
+    outcome = {}
+
+    def worker():
+        try:
+            ext, data, _inner = core.download_result(result, config)
+            text = core.decode_subtitle_text(data)
+            if "-->" not in text and "[Script Info]" not in text \
+                    and "WEBVTT" not in text[:100]:
+                raise core.SourceError(
+                    "A legenda baixada veio estranha, sem tempos.")
+            dest = os.path.splitext(video)[0] + \
+                (".srt" if ext == ".srt" else ext)
+            if dest != dest_srt and os.path.exists(dest):
+                outcome["dest"] = dest
+                outcome["ask_replace"] = (dest, text)
+                return
+            with open(dest, "wb") as f:
+                f.write(text.encode("utf-8"))
+            outcome["dest"] = dest
+        except Exception as e:
+            outcome["error"] = str(e)
+
+    def finish():
+        if outcome.get("ask_replace"):
+            dest, text = outcome.pop("ask_replace")
+            if messagebox.askyesno(
+                    "Já existe uma legenda",
+                    "Já existe:\n%s\n\nQuer substituir?"
+                    % os.path.basename(dest)):
+                try:
+                    with open(dest, "wb") as f:
+                        f.write(text.encode("utf-8"))
+                    outcome["dest"] = dest
+                except Exception as e:
+                    outcome["error"] = str(e)
+            else:
+                root.destroy()
+                return
+        if outcome.get("error"):
+            try:
+                import winsound
+                winsound.PlaySound("SystemHand",
+                                   winsound.SND_ALIAS | winsound.SND_ASYNC)
+            except Exception:
+                pass
+            messagebox.showerror(
+                "Não consegui baixar",
+                "Não consegui baixar essa legenda: %s.\n\n"
+                "Abra o Achar Legenda completo pelo submenu e tente outra "
+                "legenda da lista." % outcome["error"])
+            root.destroy()
+            return
+        dest = outcome.get("dest") or dest_srt
+        try:
+            import winsound
+            winsound.PlaySound("SystemNotification",
+                               winsound.SND_ALIAS | winsound.SND_ASYNC)
+        except Exception:
+            pass
+        popup = tk.Toplevel(root)
+        popup.title("Legenda pronta!")
+        popup.resizable(False, False)
+        ttk.Label(popup, text="✔ Legenda baixada e salva:",
+                  font=("Segoe UI", 11, "bold"),
+                  padding=(16, 14, 16, 4)).pack(anchor="w")
+        ttk.Label(popup, text=os.path.basename(dest),
+                  padding=(16, 0, 16, 4)).pack(anchor="w")
+        ttk.Label(popup, text="Na mesma pasta do vídeo, com o mesmo "
+                              "nome — o player reconhece sozinho.",
+                  padding=(16, 0, 16, 10)).pack(anchor="w")
+        btns = ttk.Frame(popup, padding=(16, 0, 16, 14))
+        btns.pack(fill="x")
+
+        def open_folder():
+            folder = os.path.dirname(os.path.abspath(dest))
+            try:
+                os.startfile(folder)
+            except Exception:
+                webbrowser.open("file:///" + folder.replace("\\", "/"))
+        ttk.Button(btns, text="Abrir pasta",
+                   command=open_folder).pack(side="left")
+        ttk.Button(btns, text="Fechar",
+                   command=root.destroy).pack(side="left", padx=8)
+        popup.protocol("WM_DELETE_WINDOW", root.destroy)
+        popup.lift()
+        popup.focus_force()
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+
+    def poll():
+        if thread.is_alive():
+            root.after(200, poll)
+        else:
+            finish()
+    root.after(200, poll)
+    root.mainloop()
+    return 0
+
+
+def main():
+    args = [a for a in sys.argv[1:]]
+    if "--install-menu" in args:
+        print(install_menu_with_fallback())
+        return 0
+    if "--remove-menu" in args:
+        remove_menu_everything()
+        return 0
+    if "--menu-status" in args:
+        print(core.context_menu_status(MENU_DLL) or "nenhum")
+        return 0
+    if "--submenu-search" in args:
+        idx = args.index("--submenu-search")
+        video = args[idx + 1] if idx + 1 < len(args) else ""
+        lang = "pt-BR"
+        if "--lang" in args:
+            li = args.index("--lang")
+            if li + 1 < len(args):
+                lang = args[li + 1]
+        return run_submenu_search(video, lang)
+    if "--download-cached" in args:
+        idx = args.index("--download-cached")
+        cache_path = args[idx + 1] if idx + 1 < len(args) else ""
+        try:
+            index = int(args[idx + 2])
+        except (IndexError, ValueError):
+            return 2
+        return run_download_cached(cache_path, index)
+    mode, video = core.launch_mode(args)
+    if mode == "install-close":
+        return run_install_and_close()
+    demo = "--demo" in args
+    run_gui(video, demo=demo)
+    return 0
+
+
+def run_gui(video=None, demo=False):
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    config = load_config()
+    root = tk.Tk()
+    root.title("Achar Legenda")
+    root.geometry("980x760")
+    root.minsize(820, 560)
+    try:
+        if os.path.isfile(ICON_ICO):
+            root.iconbitmap(ICON_ICO)
+    except Exception:
+        pass
+
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except Exception:
+        pass
+    style.configure("Header.TLabel", font=("Segoe UI", 17, "bold"),
+                    foreground="#0b5563")
+    style.configure("Sub.TLabel", font=("Segoe UI", 10),
+                    foreground="#44565c")
+    style.configure("Accent.TButton", font=("Segoe UI", 11, "bold"),
+                    padding=(14, 7))
+    style.configure("Treeview", font=("Segoe UI", 10), rowheight=26)
+    style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
+
+    state = {"results": [], "video": video, "busy": False}
+
+    header = ttk.Frame(root, padding=(16, 12, 16, 4))
+    header.pack(fill="x")
+    try:
+        if os.path.isfile(ICON_PNG):
+            root._logo = tk.PhotoImage(file=ICON_PNG).subsample(5, 5)
+            ttk.Label(header, image=root._logo).pack(
+                side="left", padx=(0, 10))
+    except Exception:
+        pass
+    ttk.Label(header, text="Achar Legenda",
+              style="Header.TLabel").pack(side="left")
+    ttk.Label(header, text="v" + core.VERSION,
+              style="Sub.TLabel").pack(side="left", padx=(8, 0), pady=(8, 0))
+
+    notebook = ttk.Notebook(root)
+    notebook.pack(fill="both", expand=True, padx=12, pady=6)
+    tab_search = ttk.Frame(notebook, padding=12)
+    tab_sources = ttk.Frame(notebook, padding=12)
+    tab_config = ttk.Frame(notebook, padding=12)
+    tab_help = ttk.Frame(notebook, padding=12)
+    notebook.add(tab_search, text="  Achar legenda  ")
+    notebook.add(tab_sources, text="  Fontes  ")
+    notebook.add(tab_config, text="  Configurações  ")
+    notebook.add(tab_help, text="  Ajuda  ")
+
+    # ---------------------------------------------------------- buscar ---
+    video_var = tk.StringVar(value=video or "")
+    title_var = tk.StringVar()
+    year_var = tk.StringVar()
+    season_var = tk.StringVar()
+    episode_var = tk.StringVar()
+    lang_var = tk.StringVar(value="Português (Brasil)")
+    status_var = tk.StringVar(value="Escolha um vídeo ou clique com o "
+                                    "botão direito nele > Achar legenda.")
+
+    row = ttk.Frame(tab_search)
+    row.pack(fill="x")
+    ttk.Label(row, text="Vídeo:").pack(side="left")
+    ttk.Entry(row, textvariable=video_var).pack(
+        side="left", fill="x", expand=True, padx=8)
+
+    def choose_video():
+        path = filedialog.askopenfilename(
+            title="Escolher vídeo",
+            filetypes=[("Vídeos", "*.mkv *.mp4 *.avi *.mov *.wmv *.m4v "
+                                  "*.mpg *.mpeg *.ts *.webm"),
+                       ("Todos", "*.*")])
+        if path:
+            set_video(path, auto_search=True)
+
+    ttk.Button(row, text="Escolher vídeo",
+               command=choose_video).pack(side="left")
+
+    fields = ttk.Frame(tab_search)
+    fields.pack(fill="x", pady=(10, 4))
+    ttk.Label(fields, text="Título:").grid(row=0, column=0, sticky="w")
+    ttk.Entry(fields, textvariable=title_var, width=42).grid(
+        row=0, column=1, padx=(6, 14), sticky="ew")
+    ttk.Label(fields, text="Ano:").grid(row=0, column=2)
+    ttk.Entry(fields, textvariable=year_var, width=7).grid(
+        row=0, column=3, padx=(6, 14))
+    ttk.Label(fields, text="Temporada:").grid(row=0, column=4)
+    ttk.Entry(fields, textvariable=season_var, width=5).grid(
+        row=0, column=5, padx=(6, 14))
+    ttk.Label(fields, text="Episódio:").grid(row=0, column=6)
+    ttk.Entry(fields, textvariable=episode_var, width=5).grid(
+        row=0, column=7, padx=(6, 14))
+    ttk.Label(fields, text="Idioma:").grid(row=0, column=8)
+    lang_combo = ttk.Combobox(
+        fields, textvariable=lang_var, state="readonly", width=20,
+        values=[v["label"] for v in core.LANGUAGES.values()])
+    lang_combo.grid(row=0, column=9, padx=(6, 0))
+    fields.columnconfigure(1, weight=1)
+
+    menu_row = ttk.Frame(tab_search)
+    menu_row.pack(fill="x", pady=(6, 2))
+    menu_status = tk.StringVar()
+
+    def refresh_menu_status():
+        status = core.context_menu_status(MENU_DLL)
+        if status == "submenu":
+            menu_status.set("Submenu do botão direito: instalado ✔  "
+                            "(no Windows 11, pode estar em "
+                            "“Mostrar mais opções”)")
+        elif status == "antigo":
+            menu_status.set("Menu com o nome antigo — clique em "
+                            "“Instalar submenu” para atualizar")
+        elif status == "simples":
+            menu_status.set("Botão direito: item simples instalado "
+                            "(reserva — o submenu não registrou)")
+        else:
+            menu_status.set("Submenu do botão direito: não instalado")
+
+    def install_menu(show_msg=True):
+        try:
+            mode = install_menu_with_fallback()
+            config.update(load_config())
+            refresh_menu_status()
+            if mode == "submenu":
+                log("Submenu “Achar legenda” instalado no botão "
+                    "direito dos vídeos.")
+                if show_msg:
+                    messagebox.showinfo(
+                        "Pronto!",
+                        "Agora clique com o botão direito num arquivo "
+                        "de vídeo, passe o mouse em “Achar legenda” "
+                        "e clique na legenda que quiser.\n\n"
+                        "Na primeira vez a caixinha pode demorar "
+                        "alguns segundos buscando; depois fica "
+                        "guardado e abre rapidinho.\n\n"
+                        "No Windows 11, se não aparecer de primeira, "
+                        "clique em “Mostrar mais opções”.")
+            else:
+                log("O submenu não registrou neste Windows; deixei o "
+                    "botão simples “Achar legenda” abrindo esta "
+                    "janela, para você não ficar sem botão.")
+                if show_msg:
+                    messagebox.showwarning(
+                        "Botão simples instalado",
+                        "O submenu não registrou neste Windows, então "
+                        "deixei o botão simples “Achar legenda”, "
+                        "que abre esta janela já buscando.")
+        except Exception as e:
+            log("Não consegui instalar o submenu: %s" % e)
+            if show_msg:
+                messagebox.showerror("Ops", "Não consegui instalar o "
+                                     "submenu no menu.\n%s" % e)
+
+    def remove_menu():
+        try:
+            remove_menu_everything()
+            config.update(load_config())
+            refresh_menu_status()
+            log("Submenu removido do menu do botão direito.")
+        except Exception as e:
+            log("Não consegui remover: %s" % e)
+
+    ttk.Button(menu_row, text="Instalar submenu no botão direito",
+               command=install_menu).pack(side="left")
+    ttk.Button(menu_row, text="Remover submenu",
+               command=remove_menu).pack(side="left", padx=8)
+    ttk.Label(menu_row, textvariable=menu_status,
+              style="Sub.TLabel").pack(side="left", padx=6)
+    refresh_menu_status()
+
+    columns = ("fonte", "idioma", "release", "downloads", "match")
+    tree = ttk.Treeview(tab_search, columns=columns, show="headings",
+                        selectmode="browse")
+    for col, text, width in [("fonte", "Fonte", 150),
+                             ("idioma", "Idioma", 130),
+                             ("release", "Legenda / versão (release)", 430),
+                             ("downloads", "Downloads", 100),
+                             ("match", "Combina", 80)]:
+        tree.heading(col, text=text)
+        tree.column(col, width=width, anchor="w" if col == "release"
+                    else "center")
+    tree.pack(fill="both", expand=True, pady=(8, 6))
+
+    actions = ttk.Frame(tab_search)
+    actions.pack(fill="x")
+    search_btn = ttk.Button(actions, text="Achar legenda",
+                            style="Accent.TButton")
+    search_btn.pack(side="left")
+    download_btn = ttk.Button(actions, text="↓ Baixar legenda escolhida",
+                              style="Accent.TButton")
+    download_btn.pack(side="left", padx=10)
+    ttk.Label(actions, textvariable=status_var,
+              style="Sub.TLabel").pack(side="left", padx=6)
+
+    log_box = tk.Text(tab_search, height=6, font=("Consolas", 9),
+                      state="disabled", wrap="word")
+    log_box.pack(fill="x", pady=(8, 0))
+
+    def log(message):
+        def _write():
+            log_box.configure(state="normal")
+            log_box.insert("end", message + "\n")
+            log_box.see("end")
+            log_box.configure(state="disabled")
+        root.after(0, _write)
+
+    def current_lang():
+        for code, info in core.LANGUAGES.items():
+            if info["label"] == lang_var.get():
+                return code
+        return "pt-BR"
+
+    def current_parsed():
+        base = core.parse_filename(video_var.get() or title_var.get())
+        base["title"] = title_var.get().strip() or base["title"]
+
+        def _int(var):
+            try:
+                return int(var.get().strip())
+            except ValueError:
+                return None
+        base["year"] = _int(year_var)
+        base["season"] = _int(season_var)
+        base["episode"] = _int(episode_var)
+        return base
+
+    def set_video(path, auto_search=False):
+        state["video"] = path
+        video_var.set(path)
+        parsed = core.parse_filename(path)
+        title_var.set(parsed["title"])
+        year_var.set(str(parsed["year"] or ""))
+        season_var.set(str(parsed["season"] or ""))
+        episode_var.set(str(parsed["episode"] or ""))
+        log("Vídeo: %s" % os.path.basename(path))
+        if parsed["season"] is not None:
+            log("Entendi: %s — temporada %d, episódio %d."
+                % (parsed["title"], parsed["season"], parsed["episode"]))
+        elif parsed["year"]:
+            log("Entendi: %s (%d)." % (parsed["title"], parsed["year"]))
+        if auto_search:
+            root.after(300, do_search)
+
+    def do_search():
+        if state["busy"]:
+            return
+        parsed = current_parsed()
+        if not parsed["title"]:
+            messagebox.showinfo("Falta o título",
+                                "Escolha um vídeo ou digite o título "
+                                "do filme/série.")
+            return
+        state["busy"] = True
+        search_btn.configure(state="disabled")
+        status_var.set("Procurando legendas…")
+        for item in tree.get_children():
+            tree.delete(item)
+        lang = current_lang()
+
+        def worker():
+            try:
+                results, errors = core.search_all(
+                    parsed, lang, config,
+                    video_path=video_var.get() or None, log=log,
+                    parallel=True, overall_timeout=25)
+            except Exception as e:
+                results, errors = [], {"geral": str(e)}
+                log("Não consegui terminar a busca (%s). Tente de novo." % e)
+
+            def done():
+                state["busy"] = False
+                state["results"] = results
+                search_btn.configure(state="normal")
+                labels = {c: i["label"] for c, i in core.LANGUAGES.items()}
+                for idx, r in enumerate(results):
+                    if r.get("exact_match"):
+                        stars = "✔★★★"
+                        release_label = ("✔ igual ao seu arquivo — "
+                                         + r["release"])
+                    elif int(r.get("match_level") or 0) >= 2:
+                        stars = "★★★"
+                        release_label = r["release"]
+                    elif int(r.get("match_level") or 0) == 1:
+                        stars = "★★"
+                        release_label = r["release"]
+                    else:
+                        stars = "★"
+                        release_label = r["release"]
+                    tree.insert("", "end", iid=str(idx), values=(
+                        r["source"], labels.get(r["lang"], r["lang"]),
+                        release_label,
+                        r.get("downloads") if r.get("downloads") is not None
+                        else "—", stars))
+                if results:
+                    tree.selection_set("0")
+                    if results[0].get("exact_match"):
+                        status_var.set(
+                            "%d legenda(s). A primeira é igualzinha ao "
+                            "nome do seu arquivo ✔" % len(results))
+                    else:
+                        status_var.set(
+                            "%d legenda(s) encontrada(s). A primeira "
+                            "é a que mais combina com seu arquivo."
+                            % len(results))
+                    # Gancho de teste automatizado (Wine): baixa a 1ª.
+                    if os.environ.get("ACHAR_LEGENDA_AUTO_DOWNLOAD") == "1" \
+                            or os.environ.get(
+                                "BUSCADOR_AUTO_DOWNLOAD") == "1":
+                        root.after(800, do_download)
+                else:
+                    status_var.set("Nenhuma legenda automática encontrada. "
+                                   "Veja a aba Fontes para abrir nos sites.")
+                    log("Nenhuma legenda automática. Confira o título/"
+                        "ano/episódio ou abra uma fonte na aba Fontes.")
+            root.after(0, done)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def do_download():
+        selection = tree.selection()
+        if not selection:
+            messagebox.showinfo("Escolha uma legenda",
+                                "Clique numa legenda da lista primeiro.")
+            return
+        result = state["results"][int(selection[0])]
+        video = video_var.get().strip()
+        if not video:
+            messagebox.showinfo(
+                "Falta o vídeo",
+                "Escolha o arquivo de vídeo para eu salvar a legenda "
+                "ao lado dele, com o mesmo nome.")
+            return
+        parsed = current_parsed()
+        result = dict(result)
+        if result.get("season") is None:
+            result["season"] = parsed.get("season")
+            result["episode"] = parsed.get("episode")
+        status_var.set("Baixando legenda…")
+        download_btn.configure(state="disabled")
+
+        def worker():
+            try:
+                ext, data, inner = core.download_result(result, config)
+                text = core.decode_subtitle_text(data)
+                if "-->" not in text and "[Script Info]" not in text \
+                        and "WEBVTT" not in text[:100]:
+                    raise core.SourceError(
+                        "A legenda baixada veio estranha, sem tempos.")
+                dest = os.path.splitext(video)[0] + ".srt"
+                if ext != ".srt":
+                    dest = os.path.splitext(video)[0] + ext
+                if os.path.exists(dest):
+                    answer = {}
+                    done_event = threading.Event()
+
+                    def ask():
+                        answer["yes"] = messagebox.askyesno(
+                            "Já existe uma legenda",
+                            "Já existe:\n%s\n\nQuer substituir?"
+                            % os.path.basename(dest))
+                        done_event.set()
+                    root.after(0, ask)
+                    done_event.wait()
+                    if not answer.get("yes"):
+                        root.after(0, lambda: (
+                            status_var.set("Download cancelado."),
+                            download_btn.configure(state="normal")))
+                        return
+                with open(dest, "wb") as f:
+                    f.write(text.encode("utf-8"))
+                log("Legenda salva: %s" % dest)
+                root.after(0, lambda: finish_download(dest))
+            except Exception as e:
+                log("Não consegui baixar essa legenda: %s. "
+                    "Tente outra legenda da lista." % e)
+                root.after(0, lambda: (
+                    status_var.set("Não consegui baixar essa legenda. "
+                                   "Tente outra da lista."),
+                    download_btn.configure(state="normal")))
+
+        def finish_download(dest):
+            download_btn.configure(state="normal")
+            status_var.set("Legenda salva ao lado do vídeo ✔")
+            try:
+                import winsound
+                winsound.PlaySound("SystemNotification",
+                                   winsound.SND_ALIAS | winsound.SND_ASYNC)
+            except Exception:
+                pass
+            popup = tk.Toplevel(root)
+            popup.title("Legenda pronta!")
+            popup.resizable(False, False)
+            ttk.Label(popup, text="✔ Legenda baixada e salva:",
+                      font=("Segoe UI", 11, "bold"),
+                      padding=(16, 14, 16, 4)).pack(anchor="w")
+            ttk.Label(popup, text=os.path.basename(dest),
+                      padding=(16, 0, 16, 4)).pack(anchor="w")
+            ttk.Label(popup, text="Na mesma pasta do vídeo, com o mesmo "
+                                  "nome — o player reconhece sozinho.",
+                      style="Sub.TLabel",
+                      padding=(16, 0, 16, 10)).pack(anchor="w")
+            btns = ttk.Frame(popup, padding=(16, 0, 16, 14))
+            btns.pack(fill="x")
+
+            def open_folder():
+                folder = os.path.dirname(os.path.abspath(dest))
+                try:
+                    os.startfile(folder)
+                except Exception:
+                    webbrowser.open("file:///" + folder.replace("\\", "/"))
+            ttk.Button(btns, text="Abrir pasta",
+                       command=open_folder).pack(side="left")
+            ttk.Button(btns, text="Fechar",
+                       command=popup.destroy).pack(side="left", padx=8)
+            popup.transient(root)
+            popup.grab_set()
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    search_btn.configure(command=do_search)
+    download_btn.configure(command=do_download)
+    tree.bind("<Double-1>", lambda _e: do_download())
+
+    # ---------------------------------------------------------- fontes ---
+    ttk.Label(tab_sources,
+              text="Todas as plataformas da sua tabela. As automáticas "
+                   "buscam aqui dentro; as outras abrem a busca já "
+                   "preenchida no site.",
+              style="Sub.TLabel", wraplength=900).pack(anchor="w",
+                                                       pady=(0, 8))
+    src_tree = ttk.Treeview(tab_sources,
+                            columns=("fonte", "modo", "obs"),
+                            show="headings", height=14)
+    for col, text, width in [("fonte", "Plataforma", 190),
+                             ("modo", "Como funciona aqui", 230),
+                             ("obs", "Observação", 520)]:
+        src_tree.heading(col, text=text)
+        src_tree.column(col, width=width, anchor="w")
+    for idx, src in enumerate(core.SOURCES):
+        src_tree.insert("", "end", iid=str(idx),
+                        values=(src["name"], src["mode"], src["note"]))
+    src_tree.pack(fill="both", expand=True)
+
+    def open_source():
+        selection = src_tree.selection()
+        if not selection:
+            messagebox.showinfo("Escolha uma fonte",
+                                "Clique numa plataforma da lista.")
+            return
+        src = core.SOURCES[int(selection[0])]
+        url = core.source_search_url(src, current_parsed())
+        log("Abrindo %s no navegador…" % src["name"])
+        webbrowser.open(url)
+
+    ttk.Button(tab_sources, text="Abrir busca no site escolhido",
+               command=open_source).pack(anchor="w", pady=(10, 0))
+    src_tree.bind("<Double-1>", lambda _e: open_source())
+
+    # ----------------------------------------------------- configurações -
+    ttk.Label(tab_config,
+              text="Chaves de API (opcionais). O app já busca sem chave; "
+                   "com a sua chave gratuita, OpenSubtitles, SubDL e "
+                   "SubSource entram também pela API oficial, com "
+                   "limites melhores. As chaves ficam só neste "
+                   "computador, no arquivo de configuração do app.",
+              style="Sub.TLabel", wraplength=900).pack(anchor="w",
+                                                       pady=(0, 12))
+    key_vars = {}
+    for label, key, hint in [
+            ("OpenSubtitles — Api-Key:", "opensubtitles_key",
+             "opensubtitles.com > perfil > API Consumers"),
+            ("SubDL — api_key:", "subdl_key",
+             "subdl.com > painel da conta"),
+            ("SubSource — API key:", "subsource_key",
+             "subsource.net > perfil > API Key")]:
+        row = ttk.Frame(tab_config)
+        row.pack(fill="x", pady=5)
+        ttk.Label(row, text=label, width=28).pack(side="left")
+        var = tk.StringVar(value=config.get(key, ""))
+        key_vars[key] = var
+        ttk.Entry(row, textvariable=var, show="•").pack(
+            side="left", fill="x", expand=True, padx=8)
+        ttk.Label(row, text=hint, style="Sub.TLabel").pack(side="left")
+
+    def save_keys():
+        for key, var in key_vars.items():
+            config[key] = var.get().strip()
+        save_config(config)
+        log("Chaves salvas neste computador.")
+        messagebox.showinfo("Salvo", "Chaves salvas. Elas valem já na "
+                                     "próxima busca.")
+
+    ttk.Button(tab_config, text="Salvar chaves",
+               command=save_keys).pack(anchor="w", pady=(12, 0))
+
+    # ------------------------------------------------------------- ajuda -
+    help_text = (
+        "Como usar\n\n"
+        "1. Clique com o botão direito no arquivo do filme/série.\n"
+        "2. Passe o mouse em “Achar legenda” (no Windows 11, pode "
+        "estar em “Mostrar mais opções”).\n"
+        "3. Abre uma caixinha com as legendas em português "
+        "disponíveis — as que mais combinam vêm primeiro. Na "
+        "primeira vez pode demorar alguns segundos buscando; "
+        "depois fica guardado por um tempo e abre rapidinho.\n"
+        "4. Clique na legenda que quiser: ela baixa e é salva na "
+        "mesma pasta do vídeo, com o mesmo nome + .srt. O player "
+        "(VLC, MPC etc.) reconhece sozinho.\n"
+        "5. Se quiser ver todas as opções, clique em “Abrir "
+        "Achar Legenda completo” no fim da caixinha.\n\n"
+        "Abrir o AcharLegenda.exe só instala/atualiza e fecha "
+        "sozinho depois de um avisinho — é assim mesmo, o submenu "
+        "continua funcionando no botão direito. Esta janela completa "
+        "abre pelo “Abrir Achar Legenda completo” no fim da "
+        "caixinha.\n\n"
+        "Se o submenu não aparecer, volte aqui e clique em "
+        "“Instalar submenu no botão direito”. Para tirar do menu, "
+        "clique em “Remover submenu” aqui nesta janela.\n\n"
+        "A busca é feita de dois jeitos ao mesmo tempo: pelo nome "
+        "do arquivo literalmente como ele está escrito (ex.: "
+        "Filme.2024.1080p.BluRay.x264-[YTS.GG]) e pelo título/ano. "
+        "Se existir uma legenda igualzinha à edição do seu arquivo, "
+        "ela vem primeiro, marcada com “✔ igual ao seu arquivo”; "
+        "se não tiver, vêm as mais parecidas (mesma qualidade/"
+        "fonte/grupo) e depois as outras do título — legenda da "
+        "mesma versão costuma sincronizar melhor. Se o arquivo "
+        "tiver só o nome, a busca é só pelo nome.\n\n"
+        "Dicas: confira título, ano e episódio antes de buscar.\n\n"
+        "Na aba Fontes estão as plataformas de legenda: as "
+        "automáticas buscam aqui dentro; as demais abrem a busca "
+        "preenchida no site (algumas pedem login ou têm anúncios — "
+        "cuidado com botões falsos de download).\n\n"
+        "Projeto inspirado no Legendas Brasil.")
+    help_label = tk.Text(tab_help, font=("Segoe UI", 11), wrap="word",
+                         relief="flat", background=root.cget("background"))
+    help_label.insert("1.0", help_text)
+    help_label.configure(state="disabled")
+    help_label.pack(fill="both", expand=True)
+
+    footer = ttk.Frame(root, padding=(16, 2, 16, 8))
+    footer.pack(fill="x", side="bottom")
+    ttk.Label(footer, text="Achar Legenda • josh2d",
+              font=("Segoe UI", 8), foreground="#8a9aa0").pack(side="right")
+
+    # Primeira vez/atualização: instala (ou migra para) o submenu.
+    # Quem removeu o botão de propósito não é forçado de volta:
+    # config com menu_removed, ou menu_installed=False já gravado
+    # numa versão anterior sem nenhum item no menu.
+    user_removed = bool(config.get("menu_removed")) or (
+        config.get("menu_installed") is False
+        and core.context_menu_status(MENU_DLL) is None
+        and os.path.isfile(CONFIG_PATH))
+    if user_removed and not config.get("menu_removed"):
+        config["menu_removed"] = True
+        save_config(config)
+    if not user_removed and (not core.submenu_installed(MENU_DLL)
+                             or core.old_menu_present()):
+        root.after(600, lambda: install_menu(show_msg=False))
+    if video:
+        set_video(video, auto_search=True)
+    elif demo:
+        set_video("Dune.Part.Two.2024.1080p.WEB-DL.x264-GRUPO.mkv",
+                  auto_search=False)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

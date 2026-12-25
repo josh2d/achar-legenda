@@ -1,0 +1,1744 @@
+"""Núcleo do Achar Legenda: parse, fontes, download seguro.
+
+Sem dependências externas (só biblioteca padrão do Python).
+"""
+import concurrent.futures
+import gzip
+import html as html_mod
+import io
+import json
+import os
+import re
+import struct
+import threading
+import time
+from collections import Counter
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+VERSION = "1.2.5"
+APP_NAME = "Achar Legenda"
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36 AcharLegenda/" + VERSION
+)
+
+def launch_mode(args):
+    """Decide o que abrir a partir dos argumentos.
+
+    Sem argumentos (dois cliques no .exe): instala/atualiza o submenu,
+    mostra um aviso curtinho e fecha sozinho. Com --gui/--completo ou
+    com o caminho de um vídeo: abre a janela completa e fica aberto.
+    """
+    args = list(args or [])
+    video = None
+    for arg in args:
+        if arg and not arg.startswith("--"):
+            video = arg
+            break
+    if "--gui" in args or "--completo" in args or "--demo" in args or video:
+        return ("gui", video)
+    return ("install-close", None)
+
+
+VIDEO_EXTS = [".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v", ".mpg",
+              ".mpeg", ".ts", ".webm"]
+SUBTITLE_EXTS = {".srt", ".ass", ".ssa", ".vtt", ".sub"}
+
+# Submenu do Explorer (igual ao NanaZip): extensão COM registrada só
+# no usuário atual. A DLL é versionada para a atualização não travar
+# se o Explorer ainda tiver a DLL antiga carregada.
+MENU_CLSID = "{7B3F2A91-4C6D-4E8A-9F21-5A8C3D6E1B47}"
+MENU_DLL_NAME = "AcharLegendaMenu-%s.dll" % VERSION
+MENU_LABEL = "Achar legenda"
+# Executável do processo do app (cópia do interpretador embutido com
+# nome/logo/descrição próprios, gerada no build): é ele que busca,
+# baixa e abre a janela, e aparece como "Achar Legenda" no
+# Gerenciador de Tarefas. O pythonw.exe original fica de reserva.
+PROCESS_EXE_NAME = "AcharLegenda.exe"
+FALLBACK_EXE_NAME = "pythonw.exe"
+MENU_HANDLER_NAME = "AcharLegenda"
+OLD_MENU_HANDLER_NAME = "BuscadorDeLegendas"  # v1.1.0 e anteriores
+SIMPLE_MENU_KEY = "AcharLegenda"
+OLD_SIMPLE_MENU_KEY = "BuscadorDeLegendas"
+SUBMENU_CACHE_TTL = 30 * 60  # segundos
+# v6 (v1.2.5): cache gravado por versão anterior não é
+# reaproveitado (a DLL lê o arquivo direto, sem conferir a versão
+# dentro do JSON). A DLL usa o mesmo marcador no nome do arquivo.
+SUBMENU_CACHE_VERSION = "v6"
+SUBMENU_MAX_ITEMS = 10
+SUBMENU_LABEL_MAX = 90
+
+
+def process_exe_path(install_dir, exists=os.path.isfile):
+    """Caminho do executável do processo dentro da pasta instalada.
+
+    Prefere o AcharLegenda.exe (nome bonito no Gerenciador de
+    Tarefas); se ele faltar (instalação antiga/corrompida), usa o
+    pythonw.exe embutido de reserva.
+    """
+    preferred = os.path.join(install_dir, "python", PROCESS_EXE_NAME)
+    if exists(preferred):
+        return preferred
+    fallback = os.path.join(install_dir, "python", FALLBACK_EXE_NAME)
+    if exists(fallback):
+        return fallback
+    return preferred
+
+LANGUAGES = {
+    "pt-BR": {"label": "Português (Brasil)", "os_legacy": "pob",
+              "os_api": "pt-BR", "subdl": "BR_PT",
+              "addic7ed": "Portuguese (Brazilian)",
+              "moviesub": ["brazilian", "portuguese"], "cat": "pt-BR"},
+    "en": {"label": "English", "os_legacy": "eng", "os_api": "en",
+           "subdl": "EN", "addic7ed": "English",
+           "moviesub": ["english"], "cat": "en"},
+    "pt-PT": {"label": "Português (Portugal)", "os_legacy": "por",
+              "os_api": "pt-PT", "subdl": "PT",
+              "addic7ed": "Portuguese",
+              "moviesub": ["portuguese"], "cat": "pt"},
+    "es": {"label": "Español", "os_legacy": "spa", "os_api": "es",
+           "subdl": "ES", "addic7ed": "Spanish (Spain)",
+           "moviesub": ["spanish"], "cat": "es"},
+}
+
+# Todas as plataformas da tabela enviada pelo Carlos.
+SOURCES = [
+    {"name": "OpenSubtitles", "mode": "automática",
+     "note": "Maior acervo; busca por título/ano/hash. Chave oficial opcional melhora limites.",
+     "search_url": "https://www.opensubtitles.com/en/search-all/q-{q}"},
+    {"name": "SubDL", "mode": "com chave (opcional)",
+     "note": "Várias versões de release. Sem chave, abre a busca no site.",
+     "search_url": "https://subdl.com/search/{qslug}"},
+    {"name": "Legendei", "mode": "abrir no site",
+     "note": "Catálogo PT-BR. O site não respondeu à busca automática no teste.",
+     "search_url": "https://legendei.to/?s={q}"},
+    {"name": "SubSource", "mode": "com chave (opcional)",
+     "note": "Releases alternativos. Sem chave, abre a busca no site.",
+     "search_url": "https://subsource.net/search/{qslug}"},
+    {"name": "Legendas.net", "mode": "abrir no site",
+     "note": "PT-BR, mas o download pede login no site.",
+     "search_url": "https://legendas.net/search?query={q}"},
+    {"name": "Addic7ed", "mode": "automática (séries)",
+     "note": "Episódios organizados por temporada/release.",
+     "search_url": "https://www.addic7ed.com/search.php?search={q}&Submit=Search"},
+    {"name": "Podnapisi", "mode": "abrir no site",
+     "note": "Reserva multilíngue. Não respondeu à busca automática no teste.",
+     "search_url": "https://www.podnapisi.net/subtitles/search/advanced?keywords={q}"},
+    {"name": "TVsubtitles.net", "mode": "abrir no site",
+     "note": "Séries por temporada/episódio; PT-BR limitado. Não respondeu no teste.",
+     "search_url": "https://www.tvsubtitles.net/search.php?q={q}"},
+    {"name": "Moviesubtitles.org", "mode": "automática (filmes)",
+     "note": "Filmes, incluindo clássicos. PT-BR nem sempre existe.",
+     "search_url": "https://www.moviesubtitles.org/search.php?q={q}"},
+    {"name": "YTS-Subs", "mode": "abrir no site",
+     "note": "Legendas de releases YTS/YIFY; busca do site é interativa.",
+     "search_url": "https://yifysubtitles.ch/search?q={q}"},
+    {"name": "Subtitle Cat", "mode": "automática (quando já existe)",
+     "note": "Só baixa legenda já pronta no idioma; tradução automática fica no site.",
+     "search_url": "https://www.subtitlecat.com/index.php?search={q}"},
+    {"name": "Downsub", "mode": "abrir no site",
+     "note": "Para vídeo online (ex.: YouTube), não para arquivo de filme/série.",
+     "search_url": "https://downsub.com/"},
+]
+
+
+class SourceError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- parse ----
+_RELEASE_TOKENS = [
+    "2160p", "1080p", "720p", "480p", "360p", "4k", "uhd", "hdr", "dv",
+    "web-dl", "webdl", "webrip", "web", "bluray", "blu-ray", "bdrip",
+    "brrip", "dvdrip", "hdtv", "amzn", "nf", "dsnp", "hmax", "atvp",
+    "x264", "x265", "h264", "h265", "hevc", "avc", "aac", "aac5.1",
+    "aac2.0", "ac3", "eac3", "dd5.1", "ddp5.1", "dd2.0", "ddp2.0",
+    "dts", "dts-hd", "atmos", "remux", "proper", "repack",
+    "extended", "unrated", "yts", "yify", "rarbg", "galaxyrg", "flux",
+    "10bit", "multi", "dual", "dublado", "legendado", "internal",
+]
+
+
+def _clean_title(text):
+    text = re.sub(r"[\[\]{}()]", " ", text)
+    text = re.sub(r"[._]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" -")
+    return text
+
+
+_EDITION_RE = re.compile(
+    r"(?<![A-Za-z0-9])("
+    r"2160p|1080p|720p|480p|360p|4K|UHD|"
+    r"BluRay|Blu-ray|WEB-DL|WEBDL|WEBRip|BDRip|BRRip|DVDRip|HDTV|"
+    r"REMUX|WEB|"
+    r"x264|x265|H\.?264|H\.?265|HEVC|AVC|"
+    r"AAC5\.1|AAC2\.0|AAC|DDP5\.1|DD5\.1|DDP2\.0|DD2\.0|EAC3|AC3|"
+    r"DTS-HD|DTS|Atmos|5\.1|"
+    r"AMZN|NF|DSNP|HMAX|ATVP|MUBI|"
+    r"YTS\.(?:GG|BZ|MX|AM|LT)|YTS|YIFY|RARBG|GalaxyRG"
+    r")(?![A-Za-z0-9])", re.I)
+
+
+def _edition_tokens(stem, year=None, season=None, episode=None):
+    """Tokens da edição na ordem do nome (1080p, BluRay, x264...).
+
+    Só procura depois do ano/episódio, para um título que contenha
+    uma palavra parecida (ex.: "Web") não virar token de edição.
+    """
+    start = 0
+    if season is not None:
+        m = re.search(r"S\d{1,2}E\d{1,3}|\d{1,2}x\d{2,3}", stem, re.I)
+        if m:
+            start = m.end()
+    elif year:
+        m = re.search(r"\b%d\b" % year, stem)
+        if m:
+            start = m.end()
+    tokens, seen = [], set()
+    for match in _EDITION_RE.finditer(stem, start):
+        token = match.group(1)
+        key = token.lower().replace("-", "").replace(".", "")
+        if key not in seen:
+            seen.add(key)
+            tokens.append(token)
+    return tokens
+
+
+def parse_filename(name):
+    """Extrai título, ano, temporada/episódio e tokens de release."""
+    base = os.path.basename(str(name))
+    stem = re.sub(r"\.(mkv|mp4|avi|mov|wmv|m4v|mpg|mpeg|ts|webm|srt)$",
+                  "", base, flags=re.I)
+    work = stem
+    season = episode = None
+    m = re.search(r"[.\s_\-\[]S(\d{1,2})E(\d{1,3})\b", work, re.I)
+    if not m:
+        m = re.search(r"[.\s_\-](\d{1,2})x(\d{2,3})\b", work, re.I)
+    if m:
+        season, episode = int(m.group(1)), int(m.group(2))
+        title_part = work[:m.start()]
+        rest = work[m.end():]
+    else:
+        title_part, rest = work, ""
+    year = None
+    ym = re.search(r"\b(19\d{2}|20[0-4]\d)\b", title_part)
+    if ym and season is None:
+        year = int(ym.group(1))
+        rest = title_part[ym.end():] + " " + rest
+        title_part = title_part[:ym.start()]
+    elif ym and season is not None:
+        year = int(ym.group(1))
+        title_part = title_part[:ym.start()] + title_part[ym.end():]
+    # Remove tokens de release que sobraram no título.
+    low_rest = (rest + " " + stem).lower().replace("_", "-")
+    tokens = []
+    for tok in _RELEASE_TOKENS:
+        if re.search(r"(?<![a-z0-9])" + re.escape(tok) + r"(?![a-z0-9])",
+                     low_rest):
+            tokens.append(tok)
+    group = None
+    gm = re.search(r"\[([^\]]+)\]\s*$", stem.strip())
+    if gm:
+        # Ex.: "...AAC5.1-[YTS.GG - YTS.BZ]" — o grupo é o colchete.
+        group = gm.group(1).strip()
+    else:
+        gm = re.search(r"-([A-Za-z0-9]{2,})$", stem.strip())
+        if gm and gm.group(1).lower() not in ("dl",):
+            group = gm.group(1)
+    if group and group.lower() not in tokens:
+        tokens.append(group.lower())
+    title = _clean_title(title_part)
+    # Se o título ficou com token de qualidade no fim, corta.
+    words = title.split()
+    while words and words[-1].lower() in _RELEASE_TOKENS:
+        words.pop()
+    title = " ".join(words)
+    edition = _edition_tokens(stem, year, season, episode)
+    if group and not any(group.lower() in token.lower()
+                         or token.lower() in group.lower()
+                         for token in edition):
+        edition.append(group)
+    return {"title": title, "year": year, "season": season,
+            "episode": episode, "tokens": tokens, "group": group,
+            "stem": stem, "edition_tokens": edition}
+
+
+def normalize(text):
+    text = unicodedata.normalize("NFKD", str(text or ""))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def title_query(parsed):
+    """Consulta clássica: título + ano, ou título + episódio."""
+    query = (parsed.get("title") or "").strip()
+    if parsed.get("season") is not None:
+        query += " S%02dE%02d" % (parsed["season"], parsed["episode"])
+    elif parsed.get("year"):
+        query += " %d" % parsed["year"]
+    return query.strip()
+
+
+def literal_queries(parsed):
+    """Consultas pelo nome do arquivo, do jeito que ele está escrito.
+
+    Pedido do Carlos: buscar também literalmente igual ao nome do
+    arquivo (ex.: "Linda.Linda.Linda.2005.1080p.BluRay.x264.AAC5.1-
+    [YTS.GG - YTS.BZ]") para achar a legenda da mesma edição; se não
+    tiver igualzinha, as outras do título aparecem depois. Se o
+    arquivo tiver só o nome, as consultas são só o nome.
+
+    Retorna [(tipo, consulta, rótulo em português)], sem duplicar.
+    """
+    stem = (parsed.get("stem") or parsed.get("title") or "").strip()
+    if not stem:
+        return []
+    # Pontos/underscores viram espaços, menos os de números e
+    # domínios/versões (AAC5.1 continua AAC5.1; YTS.GG vira YTS GG
+    # só nesta variante — a exata mantém tudo como está).
+    protected = re.sub(r"(?<!\d)(\d)\.(\d)(?!\d)",
+                       r"\1<PONTO>\2", stem)
+    spaces = re.sub(r"[._]+", " ", protected).replace("<PONTO>", ".")
+    spaces = re.sub(r"\s+", " ", spaces).strip()
+    edition = title_query(parsed)
+    for token in parsed.get("edition_tokens") or []:
+        if token.lower() not in edition.lower():
+            edition = (edition + " " + token).strip()
+    candidates = [
+        ("literal", stem, "igual ao nome do arquivo"),
+        ("literal-espacos", spaces, "nome do arquivo com espaços"),
+        ("edicao", edition, "título + edição do arquivo"),
+    ]
+    queries, seen = [], set()
+    for kind, query, label in candidates:
+        query = re.sub(r"\s+", " ", query or "").strip()
+        key = query.casefold()
+        if query and key not in seen:
+            seen.add(key)
+            queries.append((kind, query, label))
+    return queries
+
+
+_LANG_TOKENS = {
+    "pt", "br", "pob", "por", "portuguese", "brazilian", "portugues",
+    "eng", "english", "ingles", "spa", "spanish", "espanol", "es",
+    "fre", "fra", "french", "ger", "deu", "german", "ita", "italian",
+    "sub", "subs", "subtitle", "subtitles", "legenda", "legendas",
+}
+
+
+def _release_tokens(text):
+    """Tokens comparáveis de um nome de release/arquivo.
+
+    Pontos, espaços, caixa e colchetes não importam: "Filme.2024.
+    1080p.BluRay-[YTS.GG]" e "Filme 2024 1080p BluRay [YTS GG]"
+    viram a mesma sequência. Sufixo de idioma (.pt-BR, -eng) e
+    prefixo de faixa (Track03_) são removidos.
+    """
+    text = unicodedata.normalize("NFKD", str(text or ""))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = re.sub(r"\.(srt|ass|ssa|vtt|sub)$", "", text.strip(),
+                  flags=re.I)
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    merged, i = [], 0
+    pairs = {("web", "dl"): "webdl", ("blu", "ray"): "bluray",
+             ("h", "264"): "h264", ("h", "265"): "h265",
+             ("x", "264"): "x264", ("x", "265"): "x265",
+             ("dts", "hd"): "dtshd"}
+    while i < len(tokens):
+        pair = tuple(tokens[i:i + 2])
+        if pair in pairs:
+            merged.append(pairs[pair])
+            i += 2
+        elif tokens[i] in ("aac", "dd", "ddp") and \
+                i + 2 < len(tokens) and tokens[i + 1] in ("5", "2") \
+                and tokens[i + 2] in ("1", "0"):
+            merged.append(tokens[i] + tokens[i + 1] + tokens[i + 2])
+            i += 3
+        elif re.fullmatch(r"(aac|dd|ddp)[52]", tokens[i]) and \
+                i + 1 < len(tokens) and tokens[i + 1] in ("1", "0"):
+            # AAC5.1 / DD5.1 escritos com ponto: aac5 + 1 -> aac51.
+            merged.append(tokens[i] + tokens[i + 1])
+            i += 2
+        elif tokens[i] == "5" and i + 1 < len(tokens) \
+                and tokens[i + 1] == "1":
+            merged.append("51")
+            i += 2
+        elif tokens[i] == "2" and i + 1 < len(tokens) \
+                and tokens[i + 1] == "0":
+            merged.append("20")
+            i += 2
+        else:
+            merged.append(tokens[i])
+            i += 1
+    # Prefixo de faixa: track03, track 3, faixa2...
+    while merged and re.fullmatch(r"(track|faixa)\d*", merged[0]):
+        merged.pop(0)
+        if merged and merged[0].isdigit() and len(merged[0]) <= 2:
+            merged.pop(0)
+    # Sufixo de idioma: ...-pt-BR, ....eng, ...(brazilian)
+    while merged and merged[-1] in _LANG_TOKENS:
+        merged.pop()
+    return merged
+
+
+_QUALITY_TOKENS = {"2160p", "1080p", "720p", "480p", "360p", "4k", "uhd"}
+_SOURCE_TOKENS = {"bluray", "webdl", "webrip", "bdrip", "brrip",
+                  "dvdrip", "hdtv", "remux", "web"}
+_CODEC_TOKENS = {"x264", "x265", "h264", "h265", "hevc", "avc"}
+_KNOWN_GROUPS = {"yts", "yify", "rarbg", "galaxyrg", "flux", "reward",
+                 "mubi", "tyrant", "vxt", "mkvking", "lol", "dimension",
+                 "evolve", "ntb", "playweb", "amzn", "nf", "dsnp"}
+
+
+def _edition_features(tokens):
+    token_set = set(tokens)
+    return {
+        "quality": token_set & _QUALITY_TOKENS,
+        "source": token_set & _SOURCE_TOKENS,
+        "codec": token_set & _CODEC_TOKENS,
+        "audio": {t for t in token_set
+                  if t.startswith(("aac", "dd", "eac3", "ac3", "dts"))
+                  or t in ("atmos", "51")},
+        "group": token_set & _KNOWN_GROUPS,
+    }
+
+
+def release_match(result, parsed):
+    """Quão igual a legenda é ao nome/edição do arquivo do usuário.
+
+    Retorna dict com exact (igualzinha), similarity 0..1, level
+    (3 igual, 2 muito parecida, 1 parecida, 0 outra) e label.
+    Qualidade/fonte diferentes (1080p vs 720p, BluRay vs WEBRip)
+    derrubam o nível mesmo com o título igual.
+    """
+    file_tokens = _release_tokens(parsed.get("stem") or
+                                  parsed.get("title"))
+    candidates = []
+    for text in (result.get("release"), result.get("file_name")):
+        tokens = _release_tokens(text)
+        if tokens and tokens not in candidates:
+            candidates.append(tokens)
+    if not file_tokens or not candidates:
+        return {"exact": False, "similarity": 0.0, "level": 0,
+                "label": ""}
+    best = None
+    file_counter = Counter(file_tokens)
+    file_feats = _edition_features(file_tokens)
+    for tokens in candidates:
+        exact = tokens == file_tokens
+        common = sum((file_counter & Counter(tokens)).values())
+        precision = common / len(tokens) if tokens else 0
+        recall = common / len(file_tokens) if file_tokens else 0
+        similarity = (2 * precision * recall / (precision + recall)
+                      if precision + recall else 0.0)
+        feats = _edition_features(tokens)
+        mismatch = {}
+        for key in ("quality", "source", "codec", "group"):
+            mismatch[key] = bool(file_feats[key] and feats[key]
+                                 and not (file_feats[key] & feats[key]))
+        score = similarity
+        if exact:
+            score += 10
+        # Mesma qualidade/fonte vale mais que token solto igual.
+        if file_feats["quality"] & feats["quality"]:
+            score += 0.18
+        if file_feats["source"] & feats["source"]:
+            score += 0.22
+        if file_feats["codec"] & feats["codec"]:
+            score += 0.06
+        if file_feats["group"] & feats["group"]:
+            score += 0.10
+        if mismatch["quality"]:
+            score -= 0.30
+        if mismatch["source"]:
+            score -= 0.30
+        if mismatch["codec"]:
+            score -= 0.08
+        if mismatch["group"]:
+            score -= 0.10
+        entry = (score, exact, similarity, mismatch, feats)
+        if best is None or entry[0] > best[0]:
+            best = entry
+    _score, exact, similarity, mismatch, feats = best
+    if exact:
+        level, label = 3, "✔ igual ao seu arquivo"
+    elif similarity >= 0.72 and not mismatch["quality"] \
+            and not mismatch["source"]:
+        level, label = 2, "muito parecida com seu arquivo"
+    elif similarity >= 0.48 or (
+            file_feats["quality"] & feats["quality"]
+            and file_feats["source"] & feats["source"]):
+        level, label = 1, "parecida com seu arquivo"
+    else:
+        level, label = 0, ""
+    return {"exact": bool(exact), "similarity": round(similarity, 3),
+            "level": level, "label": label, "mismatch": mismatch,
+            "features": {k: sorted(v) for k, v in feats.items()},
+            "file_features": {k: sorted(v)
+                              for k, v in file_feats.items()}}
+
+
+def score_result(result, parsed, lang, match=None):
+    """Pontuação de qualidade do match (maior = melhor).
+
+    A legenda igualzinha ao nome do arquivo ganha de todas; depois
+    vêm as mais parecidas (mesma qualidade/fonte/grupo). Downloads
+    só desempatam — nunca passam na frente de uma edição igual.
+    """
+    match = match or release_match(result, parsed)
+    score = 0
+    if result.get("lang") == lang:
+        score += 100
+    elif str(result.get("lang", "")).startswith("pt"):
+        score += 40
+    if match.get("exact"):
+        score += 1000
+    score += int(260 * float(match.get("similarity") or 0))
+    score += 120 * int(match.get("level") or 0)
+    feats = match.get("features") or {}
+    file_feats = match.get("file_features") or {}
+    mismatch = match.get("mismatch") or {}
+    weights = {"quality": (55, -110), "source": (75, -140),
+               "codec": (15, -30), "group": (35, -45)}
+    for key, (bonus, penalty) in weights.items():
+        if set(file_feats.get(key) or []) & set(feats.get(key) or []):
+            score += bonus
+        elif mismatch.get(key):
+            score += penalty
+    if set(file_feats.get("quality") or []) & \
+            set(feats.get("quality") or []) and \
+            set(file_feats.get("source") or []) & \
+            set(feats.get("source") or []):
+        score += 40  # mesma qualidade E mesma fonte: sincronia provável
+    file_audio = set(file_feats.get("audio") or [])
+    audio = set(feats.get("audio") or [])
+    if file_audio & audio:
+        score += 18
+    elif file_audio and audio and any(
+            a.startswith("aac") and b.startswith("aac")
+            for a in file_audio for b in audio):
+        score += 6  # AAC vs AAC5.1: perto, mas não igual
+    release = normalize(result.get("release") or result.get("file_name"))
+    if parsed.get("season") is not None:
+        if result.get("season") == parsed["season"] and \
+                result.get("episode") == parsed["episode"]:
+            score += 60
+        elif result.get("season") is not None:
+            score -= 120
+        ep = "s%02de%02d" % (parsed["season"], parsed["episode"])
+        if ep in release.replace(" ", ""):
+            score += 40
+    if parsed.get("year") and result.get("year"):
+        try:
+            score += 30 if int(result["year"]) == parsed["year"] else -80
+        except (TypeError, ValueError):
+            pass
+    title_words = Counter(normalize(parsed.get("title")).split())
+    rel_words = Counter(release.split())
+    if title_words:
+        common = sum((title_words & rel_words).values())
+        score += int(30 * common / sum(title_words.values()))
+    try:
+        score += min(15, int(result.get("downloads") or 0) // 5000)
+    except (TypeError, ValueError):
+        pass
+    return score
+
+
+def moviehash(path):
+    """Hash do OpenSubtitles (primeiros+últimos 64KiB + tamanho)."""
+    size = os.path.getsize(path)
+    if size < 131072:
+        return None, size
+    fmt = "<q"
+    chunk = 65536
+    total = size
+    with open(path, "rb") as f:
+        for _ in range(chunk // struct.calcsize(fmt)):
+            total += struct.unpack(fmt, f.read(8))[0]
+            total &= 0xFFFFFFFFFFFFFFFF
+        f.seek(max(0, size - chunk))
+        for _ in range(chunk // struct.calcsize(fmt)):
+            total += struct.unpack(fmt, f.read(8))[0]
+            total &= 0xFFFFFFFFFFFFFFFF
+    return "%016x" % total, size
+
+
+# ------------------------------------------------------------ download -----
+def extract_subtitle(data, season=None, episode=None):
+    """Devolve (extensão, bytes, nome_interno) de zip/gz/arquivo cru.
+
+    Rejeita executáveis e path traversal; em season pack escolhe o
+    episódio certo.
+    """
+    if not data:
+        raise SourceError("O download veio vazio.")
+    if data[:2] == b"\x1f\x8b":
+        try:
+            data = gzip.decompress(data)
+        except Exception:
+            raise SourceError("O arquivo baixado está corrompido (gzip).")
+    if data[:2] == b"PK":
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(data))
+        except Exception:
+            raise SourceError("O arquivo baixado está corrompido (zip).")
+        candidates = []
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if name.endswith("/"):
+                continue
+            parts = name.split("/")
+            if ".." in parts or name.startswith("/") or \
+                    re.match(r"^[a-zA-Z]:", name):
+                continue  # path traversal: ignora a entrada
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in SUBTITLE_EXTS:
+                continue  # executáveis e outros arquivos: ignora
+            if info.file_size > 20 * 1024 * 1024:
+                continue
+            candidates.append((name, ext, info))
+        if not candidates:
+            raise SourceError(
+                "O pacote baixado não tinha legenda (.srt/.ass/.vtt).")
+        chosen = None
+        if season is not None and episode is not None:
+            pats = [r"s%02de%02d" % (season, episode),
+                    r"s%de%02d" % (season, episode),
+                    r"%dx%02d" % (season, episode),
+                    r"s%02d\.?e%d\b" % (season, episode)]
+            for name, ext, info in candidates:
+                low = name.lower()
+                if any(re.search(p, low) for p in pats):
+                    chosen = (name, ext, info)
+                    break
+        if chosen is None:
+            candidates.sort(key=lambda c: (c[1] != ".srt", -c[2].file_size))
+            chosen = candidates[0]
+        return chosen[1], zf.read(chosen[2]), chosen[0]
+    # Arquivo cru: confere se parece legenda.
+    head = data[:4096].decode("utf-8", "replace")
+    if "-->" in head or "[Script Info]" in head or head.lstrip().startswith("WEBVTT"):
+        ext = ".ass" if "[Script Info]" in head else \
+            ".vtt" if head.lstrip().startswith("WEBVTT") else ".srt"
+        return ext, data, "legenda" + ext
+    raise SourceError("O arquivo baixado não parece uma legenda.")
+
+
+def decode_subtitle_text(data):
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", "replace")
+
+
+# ---------------------------------------------------------------- http -----
+def _quote_component(text, safe):
+    """Codifica um pedaço de URL sem dupla codificação.
+
+    Sequências %XX já válidas são preservadas (%20 não vira %2520);
+    espaços, controles e não-ASCII viram %XX em UTF-8.
+    """
+    parts = re.split(r"(%[0-9A-Fa-f]{2})", str(text or ""))
+    return "".join(
+        part if re.fullmatch(r"%[0-9A-Fa-f]{2}", part)
+        else urllib.parse.quote(part, safe=safe)
+        for part in parts)
+
+
+def normalize_url(url):
+    """Deixa a URL segura para o urllib sem quebrar o que já está certo.
+
+    Alguns sites (ex.: Subtitle Cat) entregam links com espaços
+    literais — "...[YTS.GG - YTS.BZ]-pt-BR.srt" — e o urllib recusa
+    ("URL can't contain control characters"). Aqui espaços, controles
+    e acentos são codificados; separadores e caracteres que os
+    servidores aceitam (colchetes, parênteses etc.) são preservados,
+    e %20 já codificado não é codificado de novo.
+    """
+    if not url:
+        return url
+    url = str(url).strip()
+    # urlsplit apaga tab/quebra de linha; codifica controles antes.
+    url = re.sub(r"[\x00-\x1f\x7f]",
+                 lambda m: "%%%02X" % ord(m.group(0)), url)
+    parts = urllib.parse.urlsplit(url)
+    netloc = _quote_component(parts.netloc, safe="@:[]-._~!$&'()*+,;=")
+    path = _quote_component(parts.path, safe="/:@!$&'()*+,;=~._-[]")
+    query = _quote_component(parts.query, safe="/?:@!$&'()*+,;=~._-[]")
+    fragment = _quote_component(parts.fragment,
+                                 safe="/?:@!$&'()*+,;=~._-[]")
+    return urllib.parse.urlunsplit(
+        (parts.scheme, netloc, path, query, fragment))
+
+
+def _friendly_http_error(exc):
+    """Erro de rede em português simples (sem despejar inglês cru)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code == 404:
+            return "o site não encontrou esse arquivo (erro 404)"
+        if exc.code in (401, 403):
+            return ("o site recusou o acesso (erro %d); pode ser "
+                    "limite de downloads ou login" % exc.code)
+        if exc.code == 429:
+            return "o site pediu para esperar um pouco (limite de uso)"
+        if exc.code >= 500:
+            return "o site está com problema agora (erro %d)" % exc.code
+        return "o site respondeu com erro %d" % exc.code
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, TimeoutError) or "timed out" in str(reason):
+        return "o site demorou demais para responder"
+    if isinstance(exc, (ValueError, urllib.error.URLError)) and \
+            "control characters" in str(exc):
+        return "o link dessa legenda veio com caracteres estranhos"
+    return "não consegui falar com o site agora"
+
+
+# A mesma página pode ser pedida por várias consultas (nome literal,
+# com espaços, edição, título). Cache curto em memória, com trava por
+# URL, evita repetir a requisição e mantém a busca dentro do teto.
+_HTTP_CACHE = {}
+_HTTP_CACHE_LOCKS = {}
+_HTTP_CACHE_GUARD = threading.Lock()
+_HTTP_CACHE_TTL = 120  # segundos
+_HTTP_CACHE_MAX_BYTES = 5 * 1024 * 1024
+
+
+def http_get(url, headers=None, timeout=25):
+    hdrs = {"User-Agent": USER_AGENT,
+            "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"}
+    if headers:
+        hdrs.update(headers)
+    if hdrs.get("Referer"):
+        hdrs["Referer"] = normalize_url(hdrs["Referer"])
+    url = normalize_url(url)
+    cache_key = (url, tuple(sorted(hdrs.items())))
+    with _HTTP_CACHE_GUARD:
+        lock = _HTTP_CACHE_LOCKS.setdefault(cache_key, threading.Lock())
+    with lock:
+        now = time.time()
+        cached = _HTTP_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return cached[1]
+        req = urllib.request.Request(url, headers=hdrs)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                outcome = (resp.read(), resp.geturl(), resp.headers)
+        except Exception as e:
+            raise SourceError(_friendly_http_error(e))
+        if len(outcome[0]) <= _HTTP_CACHE_MAX_BYTES:
+            with _HTTP_CACHE_GUARD:
+                if len(_HTTP_CACHE) > 256:
+                    _HTTP_CACHE.clear()
+                _HTTP_CACHE[cache_key] = (now + _HTTP_CACHE_TTL, outcome)
+        return outcome
+
+
+def http_json(url, headers=None, timeout=25):
+    data, _, _ = http_get(url, headers, timeout)
+    return json.loads(data.decode("utf-8", "replace"))
+
+
+def _result(source, lang, release, download, **kw):
+    r = {"source": source, "lang": lang, "release": release or "",
+         "file_name": kw.pop("file_name", release or ""),
+         "downloads": kw.pop("downloads", None),
+         "rating": kw.pop("rating", None),
+         "year": kw.pop("year", None),
+         "season": kw.pop("season", None),
+         "episode": kw.pop("episode", None),
+         "download": download}
+    r.update(kw)
+    return r
+
+
+_TITLE_STOPWORDS = {"the", "a", "an", "o", "a", "os", "as", "um",
+                    "uma", "de", "do", "da", "dos", "das", "e", "and",
+                    "of", "to", "in", "on"}
+
+
+def _result_relevant(result, parsed, query_kind="titulo"):
+    """Descarta resultado claramente de outro filme/episódio.
+
+    Consulta literal pode trazer vizinhos errados (ex.: buscar
+    "Linda Linda Linda ... YTS" e vir outro filme com "Linda").
+    Ano informado diferente, episódio diferente ou título que não
+    bate com o nome/metadado tiram o resultado da lista.
+    """
+    if parsed.get("season") is not None:
+        if result.get("season") and (
+                result["season"] != parsed["season"] or
+                (result.get("episode") and
+                 result["episode"] != parsed["episode"])):
+            return False
+        release = normalize(result.get("release") or
+                            result.get("file_name")).replace(" ", "")
+        ep = "s%02de%02d" % (parsed["season"], parsed["episode"])
+        if result.get("season") == parsed["season"] and \
+                result.get("episode") == parsed["episode"]:
+            return True
+        if ep in release:
+            return True
+        if result.get("source") == "Addic7ed":
+            return True  # página do episódio certo
+        return query_kind == "titulo"
+    if parsed.get("year") and result.get("year"):
+        try:
+            if int(result["year"]) != parsed["year"]:
+                return False
+        except (TypeError, ValueError):
+            pass
+    title_tokens = Counter(
+        t for t in normalize(parsed.get("title")).split()
+        if t not in _TITLE_STOPWORDS)
+    if not title_tokens:
+        return True
+    if normalize(result.get("title")) == normalize(parsed.get("title")) \
+            and result.get("title"):
+        return True
+    haystack = Counter(normalize(" ".join(
+        str(result.get(key) or "")
+        for key in ("release", "file_name", "title"))).split())
+    if not (title_tokens - haystack):
+        return True
+    # Fonte de página específica do filme: o rótulo pode ser só o
+    # idioma/release, mas a página já era a do título certo.
+    if result.get("source") == "Moviesubtitles.org" and \
+            normalize(result.get("title")):
+        return True
+    common = sum((title_tokens & haystack).values())
+    needed = sum(title_tokens.values())
+    # Na busca por título, aceita título traduzido/parcial; na
+    # literal, exige o título inteiro para não poluir a lista.
+    if query_kind == "titulo" and common >= max(1, (needed * 3 + 4) // 5):
+        return True
+    return False
+
+
+# ------------------------------------------------------------- fontes ------
+def search_opensubtitles_legacy(parsed, lang, video_path=None,
+                                query=None):
+    code = LANGUAGES[lang]["os_legacy"]
+    urls = []
+    if query is None and video_path and os.path.isfile(video_path):
+        try:
+            h, size = moviehash(video_path)
+        except OSError:
+            h, size = None, 0
+        if h:
+            urls.append("https://rest.opensubtitles.org/search/"
+                        "moviehash-%s/moviebytesize-%d/sublanguageid-%s"
+                        % (h, size, code))
+    if query is None:
+        query = title_query(parsed)
+    urls.append("https://rest.opensubtitles.org/search/query-%s/"
+                "sublanguageid-%s" % (urllib.parse.quote(query), code))
+    headers = {"User-Agent": "TemporaryUserAgent",
+               "X-User-Agent": "TemporaryUserAgent"}
+    out, seen = [], set()
+    last_err = None
+    for url in urls:
+        try:
+            data = http_json(url, headers)
+        except Exception as e:
+            last_err = e
+            continue
+        if not isinstance(data, list):
+            continue
+        for item in data:
+            fid = item.get("IDSubtitleFile")
+            if not fid or fid in seen:
+                continue
+            seen.add(fid)
+            season = int(item.get("SeriesSeason") or 0) or None
+            episode = int(item.get("SeriesEpisode") or 0) or None
+            out.append(_result(
+                "OpenSubtitles", lang,
+                item.get("SubFileName") or item.get("MovieReleaseName"),
+                {"kind": "url", "url": item.get("SubDownloadLink")},
+                file_name=item.get("SubFileName") or "",
+                downloads=_to_int(item.get("SubDownloadsCnt")),
+                rating=item.get("SubRating"),
+                year=_to_int(item.get("MovieYear")),
+                season=season, episode=episode,
+                title=item.get("MovieName") or ""))
+    if not out and last_err is not None:
+        raise SourceError(str(last_err))
+    return out
+
+
+def search_opensubtitles_api(parsed, lang, api_key, query=None):
+    params = {"query": query or parsed["title"],
+              "languages": LANGUAGES[lang]["os_api"]}
+    if parsed.get("season") is not None:
+        params["type"] = "episode"
+        params["season_number"] = parsed["season"]
+        params["episode_number"] = parsed["episode"]
+    else:
+        params["type"] = "movie"
+        if parsed.get("year"):
+            params["year"] = parsed["year"]
+    url = ("https://api.opensubtitles.com/api/v1/subtitles?"
+           + urllib.parse.urlencode(params))
+    headers = {"Api-Key": api_key, "Accept": "application/json",
+               "User-Agent": "AcharLegenda v" + VERSION}
+    data = http_json(url, headers)
+    out = []
+    for item in data.get("data", []):
+        attr = item.get("attributes", {})
+        files = attr.get("files") or []
+        if not files:
+            continue
+        feat = attr.get("feature_details") or {}
+        out.append(_result(
+            "OpenSubtitles", lang,
+            attr.get("release") or files[0].get("file_name"),
+            {"kind": "os_api", "file_id": files[0].get("file_id")},
+            file_name=files[0].get("file_name") or "",
+            downloads=attr.get("download_count"),
+            rating=attr.get("ratings"),
+            year=feat.get("year"),
+            season=feat.get("season_number"),
+            episode=feat.get("episode_number"),
+            title=feat.get("title") or ""))
+    return out
+
+
+def search_subdl(parsed, lang, api_key, query=None):
+    params = {"api_key": api_key,
+              "film_name": query or parsed["title"],
+              "languages": LANGUAGES[lang]["subdl"], "subs_per_page": 30}
+    if parsed.get("season") is not None:
+        params["type"] = "tv"
+        params["season_number"] = parsed["season"]
+        params["episode_number"] = parsed["episode"]
+    else:
+        params["type"] = "movie"
+        if parsed.get("year"):
+            params["year"] = parsed["year"]
+    url = ("https://api.subdl.com/api/v1/subtitles?"
+           + urllib.parse.urlencode(params))
+    data = http_json(url)
+    out = []
+    for item in data.get("subtitles", []) or []:
+        rel = item.get("release_name") or item.get("name") or ""
+        out.append(_result(
+            "SubDL", lang, rel,
+            {"kind": "subdl", "url": item.get("url")},
+            file_name=rel, downloads=item.get("downloads"),
+            year=_to_int(item.get("year")),
+            season=_to_int(item.get("season")),
+            episode=_to_int(item.get("episode"))))
+    return out
+
+
+def search_subsource(parsed, lang, api_key, query=None):
+    base = "https://api.subsource.net/api/v1"
+    headers = {"X-API-Key": api_key, "Accept": "application/json"}
+    search_text = query or parsed["title"]
+    query = urllib.parse.urlencode({"query": search_text,
+                                    "search": search_text})
+    data = http_json(base + "/movies/search?" + query, headers)
+    movies = data.get("data") or data.get("results") or \
+        data.get("movies") or []
+    if isinstance(movies, dict):
+        movies = movies.get("data") or []
+    out = []
+    lang_names = {"pt-BR": ["brazilian", "portuguese"],
+                  "en": ["english"], "pt-PT": ["portuguese"],
+                  "es": ["spanish"]}[lang]
+    for movie in movies[:3]:
+        mid = movie.get("id") or movie.get("movieId") or movie.get("_id")
+        if not mid:
+            continue
+        params = {"movieId": mid, "limit": 100}
+        if parsed.get("season") is not None:
+            params["season"] = parsed["season"]
+        url = base + "/subtitles?" + urllib.parse.urlencode(params)
+        try:
+            sdata = http_json(url, headers)
+        except Exception:
+            continue
+        subs = sdata.get("data") or sdata.get("subtitles") or []
+        if isinstance(subs, dict):
+            subs = subs.get("data") or []
+        for item in subs:
+            item_lang = str(item.get("language") or "").lower()
+            if item_lang and not any(n in item_lang for n in lang_names):
+                continue
+            rel = (item.get("releaseInfo") or item.get("release_name")
+                   or item.get("name") or "")
+            sid = item.get("id") or item.get("_id")
+            out.append(_result(
+                "SubSource", lang, rel,
+                {"kind": "subsource", "id": sid},
+                file_name=rel, downloads=item.get("downloads"),
+                year=_to_int(movie.get("year") or movie.get("releaseYear")),
+                season=_to_int(item.get("season")),
+                episode=_to_int(item.get("episode"))))
+    return out
+
+
+def search_addic7ed(parsed, lang):
+    if parsed.get("season") is None:
+        return None  # só séries: nem busca em filme
+    show = re.sub(r"\s+", "_", parsed["title"].strip())
+    url = ("https://www.addic7ed.com/serie/%s/%d/%d/x"
+           % (urllib.parse.quote(show), parsed["season"],
+              parsed["episode"]))
+    data, final, _ = http_get(url)
+    text = data.decode("utf-8", "replace")
+    wanted = LANGUAGES[lang]["addic7ed"]
+    out = []
+    chunks = re.split(r'class="NewsTitle"', text)
+    for chunk in chunks[1:]:
+        vm = re.search(r"Version\s+([^,<]+)", chunk)
+        version = html_mod.unescape(vm.group(1)).strip() if vm else ""
+        for href, dlang in re.findall(
+                r'href="(/original/\d+/\d+|/updated/\d+/\d+/\d+)"[^>]*>'
+                r'.*?face-secondary">\s*<span[^>]*></span>\s*([^<]+)</div>',
+                chunk, re.S):
+            if dlang.strip() != wanted:
+                continue
+            out.append(_result(
+                "Addic7ed", lang,
+                "%s S%02dE%02d %s" % (parsed["title"], parsed["season"],
+                                      parsed["episode"], version),
+                {"kind": "url",
+                 "url": urllib.parse.urljoin(final, href),
+                 "referer": final},
+                season=parsed["season"], episode=parsed["episode"]))
+    return out
+
+
+def search_moviesubtitles(parsed, lang, query=None):
+    if parsed.get("season") is not None:
+        return None  # só filmes: nem busca em episódio
+    url = ("https://www.moviesubtitles.org/search.php?q="
+           + urllib.parse.quote_plus(query or parsed["title"]))
+    data, final, _ = http_get(url)
+    text = data.decode("utf-8", "replace")
+    movies = []
+    for href, label in re.findall(
+            r'href="(/movie-\d+\.html)"[^>]*>([^<]+)</a>', text):
+        label = html_mod.unescape(label).strip()
+        ym = re.search(r"\((\d{4})\)", label)
+        year = int(ym.group(1)) if ym else None
+        title = re.sub(r"\s*\(\d{4}\)\s*$", "", label)
+        if normalize(title) == normalize(parsed["title"]) or \
+                normalize(parsed["title"]) in normalize(title):
+            movies.append((href, title, year))
+    movies.sort(key=lambda m: 0 if parsed.get("year") and
+                m[2] == parsed["year"] else 1)
+    out = []
+    wanted = LANGUAGES[lang]["moviesub"]
+    for href, title, year in movies[:2]:
+        data, final, _ = http_get(urllib.parse.urljoin(final, href))
+        page = data.decode("utf-8", "replace")
+        for shref, sid, label in re.findall(
+                r'href="(/subtitle-(\d+)\.html)"[^>]*>(.*?)</a>',
+                page, re.S):
+            label = re.sub(r"\s+", " ",
+                           re.sub(r"<[^>]+>", " ", label)).strip()
+            low = label.lower()
+            if not any(w in low for w in wanted):
+                continue
+            if lang == "pt-PT" and "brazilian" in low:
+                continue
+            out.append(_result(
+                "Moviesubtitles.org", lang, label,
+                {"kind": "url",
+                 "url": urllib.parse.urljoin(
+                     final, "/download-%s.html" % sid),
+                 "referer": final},
+                year=year, title=title))
+    return out
+
+
+def search_subtitlecat(parsed, lang, query=None):
+    if query is None:
+        query = title_query(parsed)
+    url = ("https://www.subtitlecat.com/index.php?search="
+           + urllib.parse.quote_plus(query))
+    data, final, _ = http_get(url)
+    text = data.decode("utf-8", "replace")
+    details = []
+    for href, label in re.findall(
+            r'href="(subs/[^"]+\.html)"[^>]*>(.*?)</a>', text, re.S):
+        label = re.sub(r"<[^>]+>", "", label).strip()
+        if label and href not in [d[0] for d in details]:
+            details.append((href, label))
+    code = LANGUAGES[lang]["cat"]
+    # Só abre páginas que são do filme/episódio certo, as mais
+    # parecidas com o nome do arquivo primeiro (a busca do site
+    # pode listar dezenas de vizinhos com uma palavra em comum).
+    relevant = []
+    for href, label in details:
+        year_match = re.search(r"\b(19\d{2}|20[0-4]\d)\b", label)
+        ep_match = re.search(r"[.\s_\-\[]S(\d{1,2})E(\d{1,3})\b",
+                             label, re.I)
+        probe = {"source": "Subtitle Cat", "release": label,
+                 "file_name": label, "title": "",
+                 "year": int(year_match.group(1)) if year_match else None,
+                 "season": int(ep_match.group(1)) if ep_match else None,
+                 "episode": int(ep_match.group(2)) if ep_match else None}
+        if _result_relevant(probe, parsed, "literal"):
+            relevant.append(
+                (release_match(probe, parsed)["similarity"], href, label,
+                 probe))
+    relevant.sort(key=lambda item: -item[0])
+    out = []
+    for _similarity, href, label, probe in relevant[:6]:
+        try:
+            data, dfinal, _ = http_get(urllib.parse.urljoin(final, href))
+        except Exception:
+            continue
+        page = data.decode("utf-8", "replace")
+        for srt in re.findall(r'href="([^"]+\.srt)"', page):
+            if srt.lower().endswith("-%s.srt" % code.lower()):
+                out.append(_result(
+                    "Subtitle Cat", lang, label,
+                    {"kind": "url",
+                     "url": urllib.parse.urljoin(dfinal, srt),
+                     "referer": dfinal},
+                    file_name=urllib.parse.unquote(
+                        os.path.basename(srt)),
+                    season=probe.get("season") or parsed.get("season"),
+                    episode=probe.get("episode") or parsed.get("episode"),
+                    year=probe.get("year") or parsed.get("year")))
+                break
+    return out
+
+
+def _to_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _search_jobs(parsed, lang, config, video_path):
+    """Trabalhos de busca: nome literal do arquivo + título.
+
+    Cada fonte que aceita texto livre recebe as consultas literais
+    (nome exato, com espaços, título+edição) e a consulta clássica
+    por título/ano/episódio. O Addic7ed é página do episódio (não
+    aceita texto de release): entra uma vez, e a ordenação escolhe
+    a versão igual/parecida entre as listadas.
+    Retorna [(id, fonte, tipo, consulta, rótulo, função)].
+    """
+    queries = literal_queries(parsed)
+    title_q = title_query(parsed)
+    if title_q and all(title_q.casefold() != q.casefold()
+                       for _k, q, _l in queries):
+        label = ("título + episódio" if parsed.get("season") is not None
+                 else "título + ano" if parsed.get("year") else "título")
+        queries = queries + [("titulo", title_q, label)]
+    jobs = []
+
+    def add(source, kind, query, label, fn):
+        jobs.append(("%s|%s|%s" % (source, kind, query), source, kind,
+                     query, label, fn))
+
+    def add_queries(source, make_fn, include_title=True):
+        for kind, query, label in queries:
+            if kind == "titulo" and not include_title:
+                continue
+            add(source, kind, query, label, make_fn(kind, query))
+
+    if config.get("opensubtitles_key"):
+        add_queries(
+            "OpenSubtitles (API oficial)",
+            lambda kind, query: (lambda: search_opensubtitles_api(
+                parsed, lang, config["opensubtitles_key"],
+                query=None if kind == "titulo" else query)))
+    # OpenSubtitles sem chave: na consulta por título entra também o
+    # hash do arquivo (quando existe); nas literais, o texto exato.
+    add_queries(
+        "OpenSubtitles",
+        lambda kind, query: (lambda: search_opensubtitles_legacy(
+            parsed, lang, video_path,
+            query=None if kind == "titulo" else query)))
+    if config.get("subdl_key"):
+        add_queries(
+            "SubDL",
+            lambda kind, query: (lambda: search_subdl(
+                parsed, lang, config["subdl_key"],
+                query=None if kind == "titulo" else query)))
+    if config.get("subsource_key"):
+        add_queries(
+            "SubSource",
+            lambda kind, query: (lambda: search_subsource(
+                parsed, lang, config["subsource_key"],
+                query=None if kind == "titulo" else query)))
+    if parsed.get("season") is not None:
+        add("Addic7ed", "episodio", title_q, "página do episódio",
+            lambda: search_addic7ed(parsed, lang))
+    else:
+        add_queries(
+            "Moviesubtitles.org",
+            lambda kind, query: (lambda: search_moviesubtitles(
+                parsed, lang,
+                query=None if kind == "titulo" else query)))
+    add_queries(
+        "Subtitle Cat",
+        lambda kind, query: (lambda: search_subtitlecat(
+            parsed, lang, query=None if kind == "titulo" else query)))
+    return jobs
+
+
+def search_all(parsed, lang, config=None, video_path=None, log=None,
+               parallel=False, overall_timeout=17):
+    """Busca nas fontes automáticas/com chave. Retorna ordenado.
+
+    Busca pelo nome literal do arquivo E pelo título/ano/episódio:
+    a legenda igualzinha à edição do arquivo vem primeiro, depois
+    as mais parecidas, depois as demais. Com parallel=True (helper
+    do submenu e janela), tudo roda ao mesmo tempo com teto de
+    overall_timeout segundos; consulta que passar do teto é
+    descartada nesta rodada.
+    """
+    config = config or {}
+    jobs = _search_jobs(parsed, lang, config, video_path)
+    lang_label = LANGUAGES.get(lang, {}).get("label", lang)
+    stem = (parsed.get("stem") or parsed.get("title") or "").strip()
+    has_edition = bool(parsed.get("edition_tokens")) or \
+        normalize(stem) != normalize(title_query(parsed))
+    if log and stem:
+        if has_edition:
+            log("Buscando igual ao nome do arquivo: %s" % stem)
+            log("Também buscando pelo título: %s — se não tiver uma "
+                "igualzinha, mostro as outras." % title_query(parsed))
+        else:
+            log("Buscando pelo nome do arquivo: %s" % stem)
+    outcomes = {}  # id do trabalho -> (found|None, erro|None)
+
+    def run_one(job):
+        job_id, _source, _kind, _query, _label, fn = job
+        try:
+            return job_id, fn(), None
+        except Exception as e:
+            return job_id, None, str(e)[:160]
+
+    if parallel and len(jobs) > 1:
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(len(jobs), 16))
+        futures = {executor.submit(run_one, job): job[0] for job in jobs}
+        try:
+            for future in concurrent.futures.as_completed(
+                    futures, timeout=overall_timeout):
+                job_id, found, error = future.result()
+                outcomes[job_id] = (found, error)
+        except concurrent.futures.TimeoutError:
+            pass
+        for future, job_id in futures.items():
+            if job_id not in outcomes:
+                outcomes[job_id] = (None, "demorou demais para responder")
+        executor.shutdown(wait=False, cancel_futures=True)
+    else:
+        for job in jobs:
+            job_id, found, error = run_one(job)
+            outcomes[job_id] = (found, error)
+
+    results, errors = [], {}
+    for job_id, source, kind, _query, label, _fn in jobs:
+        found, error = outcomes.get(job_id, (None, "sem resposta"))
+        if error is not None:
+            errors["%s (%s)" % (source, label)] = error
+            if log:
+                log("%s (%s): não consegui buscar agora (%s)."
+                    % (source, label, error))
+            continue
+        if found is None:
+            continue  # fonte não se aplica
+        # Filtra filme/episódio errado que a consulta literal trouxe.
+        relevant = [dict(r, found_by=[label]) for r in found
+                    if _result_relevant(r, parsed, kind)]
+        if log:
+            if relevant:
+                log("%s (%s): %d legenda(s)."
+                    % (source, label, len(relevant)))
+            elif found:
+                log("%s (%s): só veio legenda de outro título/ano, "
+                    "descartei." % (source, label))
+            else:
+                log("%s (%s): busquei, mas não tem legenda em %s "
+                    "nessa busca." % (source, label, lang_label))
+        results.extend(relevant)
+
+    for r in results:
+        match = release_match(r, parsed)
+        r["exact_match"] = match["exact"]
+        r["match_level"] = match["level"]
+        r["match_label"] = match["label"]
+        r["similarity"] = match["similarity"]
+        r["score"] = score_result(r, parsed, lang, match)
+    # Deduplica por fonte+release (a mesma legenda pode vir da busca
+    # literal e da busca por título): fica uma, lembrando os dois.
+    best = {}
+    for r in results:
+        key = (r["source"],
+               tuple(_release_tokens(r.get("release") or
+                                     r.get("file_name"))))
+        current = best.get(key)
+        if current is None:
+            best[key] = r
+            continue
+        for label in r.get("found_by") or []:
+            if label not in current["found_by"]:
+                current["found_by"].append(label)
+        if (r.get("downloads") or 0) > (current.get("downloads") or 0):
+            current["downloads"] = r.get("downloads")
+        if r["score"] > current["score"]:
+            keep_found_by = current["found_by"]
+            best[key] = r
+            r["found_by"] = keep_found_by
+    ordered = sorted(
+        best.values(),
+        key=lambda r: (-int(bool(r.get("exact_match"))),
+                       -int(r.get("match_level") or 0),
+                       -r["score"], -(r.get("downloads") or 0)))
+    if log and stem and has_edition:
+        if ordered and ordered[0].get("exact_match"):
+            log("Achei uma legenda igualzinha ao seu arquivo — ela "
+                "vem primeiro ✔")
+        elif ordered:
+            if parsed.get("season") is not None:
+                log("Não achei uma igualzinha ao seu arquivo; "
+                    "mostrando as outras legendas de %s."
+                    % title_query(parsed))
+            elif parsed.get("year"):
+                log("Não achei uma igualzinha ao seu arquivo; "
+                    "mostrando as outras legendas de %s (%d)."
+                    % (parsed.get("title"), parsed["year"]))
+            else:
+                log("Não achei uma igualzinha ao seu arquivo; "
+                    "mostrando as outras legendas de %s."
+                    % parsed.get("title"))
+    return ordered, errors
+
+
+def download_result(result, config=None):
+    """Baixa a legenda e devolve (extensão, bytes, nome_interno)."""
+    config = config or {}
+    dl = result.get("download") or {}
+    kind = dl.get("kind")
+    if kind == "os_api":
+        headers = {"Api-Key": config.get("opensubtitles_key", ""),
+                   "Accept": "application/json",
+                   "Content-Type": "application/json",
+                   "User-Agent": "AcharLegenda v" + VERSION}
+        body = json.dumps({"file_id": dl["file_id"]}).encode()
+        req = urllib.request.Request(
+            normalize_url(
+                "https://api.opensubtitles.com/api/v1/download"),
+            data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                info = json.loads(resp.read().decode("utf-8", "replace"))
+        except Exception as e:
+            raise SourceError(
+                "o OpenSubtitles não liberou o download (%s); "
+                "confira a chave/limite nas Configurações"
+                % _friendly_http_error(e))
+        data, _, _ = http_get(info["link"])
+    elif kind == "subdl":
+        url = dl.get("url") or ""
+        if url.startswith("/"):
+            url = "https://dl.subdl.com" + url
+        headers = {}
+        if config.get("subdl_key"):
+            headers["x-api-key"] = config["subdl_key"]
+        data, _, _ = http_get(url, headers)
+    elif kind == "subsource":
+        url = ("https://api.subsource.net/api/v1/subtitles/%s/download"
+               % dl.get("id"))
+        data, _, _ = http_get(
+            url, {"X-API-Key": config.get("subsource_key", "")})
+    elif kind == "url":
+        headers = {}
+        if dl.get("referer"):
+            headers["Referer"] = dl["referer"]
+        data, _, _ = http_get(dl["url"], headers)
+    else:
+        raise SourceError("Esta legenda só pode ser baixada no site.")
+    return extract_subtitle(data, result.get("season"),
+                            result.get("episode"))
+
+
+def source_search_url(source, parsed):
+    q = parsed["title"]
+    if parsed.get("season") is not None:
+        q += " S%02dE%02d" % (parsed["season"], parsed["episode"])
+    elif parsed.get("year"):
+        q += " %d" % parsed["year"]
+    return normalize_url(source["search_url"].format(
+        q=urllib.parse.quote_plus(q),
+        qslug=urllib.parse.quote(re.sub(r"\s+", "-", q.lower()))))
+
+
+# ------------------------------------------------- submenu / cache -------
+def _fnv1a64(data):
+    """FNV-1a 64 bits — a DLL do submenu calcula o mesmo valor."""
+    h = 0xCBF29CE484222325
+    for byte in data:
+        h ^= byte
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def submenu_cache_filename(video_path, lang="pt-BR"):
+    """Nome do cache do submenu para este vídeo+idioma.
+
+    A DLL (C) reproduz este cálculo: FNV-1a dos bytes UTF-8 de
+    "<caminho>|<idioma>|cache-<versão>", em hexadecimal de 16
+    dígitos. A versão do cache muda quando a busca muda (v2 =
+    busca pelo nome literal do arquivo), para o resultado guardado
+    por uma versão antiga nunca ser reaproveitado.
+    """
+    key = ("%s|%s|cache-%s" % (video_path, lang,
+                               SUBMENU_CACHE_VERSION)).encode("utf-8")
+    return "submenu-%s-%016x.json" % (SUBMENU_CACHE_VERSION,
+                                      _fnv1a64(key))
+
+
+def submenu_cache_path(cache_dir, video_path, lang="pt-BR"):
+    return os.path.join(
+        cache_dir, submenu_cache_filename(video_path, lang))
+
+
+def submenu_label(result):
+    """Rótulo curto do item do submenu: ★★★ Fonte — release…
+
+    Truncado em ~90 caracteres e com & escapado como && (no menu do
+    Windows, & sozinho vira atalho de teclado e some do texto).
+    """
+    level = int(result.get("match_level") or 0)
+    if result.get("exact_match"):
+        stars = "✔ igual ao seu arquivo ★★★"
+    elif level >= 2:
+        stars = "★★★"
+    elif level == 1:
+        stars = "★★"
+    else:
+        stars = "★"
+    release = re.sub(r"\s+", " ",
+                     str(result.get("release") or
+                         result.get("file_name") or "")).strip()
+    label = "%s %s — %s" % (stars, result.get("source") or "?", release)
+    if len(label) > SUBMENU_LABEL_MAX:
+        label = label[:SUBMENU_LABEL_MAX - 1].rstrip() + "…"
+    return label.replace("&", "&&")
+
+
+def build_submenu_payload(video_path, lang, results, errors=None,
+                          log_messages=None, now=None):
+    now = time.time() if now is None else now
+    items = []
+    for result in (results or [])[:SUBMENU_MAX_ITEMS]:
+        item = dict(result)
+        item["label"] = submenu_label(result)
+        items.append(item)
+    return {
+        "version": VERSION,
+        "video": video_path,
+        "lang": lang,
+        "created_at": now,
+        "expires_at": now + SUBMENU_CACHE_TTL,
+        "status": "ok" if items else "empty",
+        "items": items,
+        "errors": errors or {},
+        "log": log_messages or [],
+    }
+
+
+def write_submenu_cache(cache_path, payload):
+    folder = os.path.dirname(os.path.abspath(cache_path))
+    os.makedirs(folder, exist_ok=True)
+    tmp_path = cache_path + ".tmp-%d" % os.getpid()
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
+    os.replace(tmp_path, cache_path)  # troca atômica: DLL nunca lê metade
+
+
+def read_submenu_cache(cache_path):
+    try:
+        with open(cache_path, encoding="utf-8") as f:
+            payload = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or \
+            not isinstance(payload.get("items"), list):
+        return None
+    return payload
+
+
+def submenu_cache_fresh(payload, now=None):
+    if not payload:
+        return False
+    now = time.time() if now is None else now
+    try:
+        return float(payload.get("expires_at") or 0) > now
+    except (TypeError, ValueError):
+        return False
+
+
+def submenu_search(video_path, lang="pt-BR", config=None, cache_dir=None,
+                   force=False, overall_timeout=17, search_fn=None):
+    """Helper do submenu: busca (paralelo) e grava o cache JSON.
+
+    Retorna (payload, veio_do_cache, segundos). Nunca levanta: em
+    erro, grava status "error" para a DLL mostrar item claro.
+    """
+    started = time.time()
+    cache_path = submenu_cache_path(cache_dir, video_path, lang)
+    if not force:
+        payload = read_submenu_cache(cache_path)
+        if submenu_cache_fresh(payload) and \
+                payload.get("version") == VERSION and \
+                payload.get("video") == video_path:
+            return payload, True, time.time() - started
+    # Se outro helper já está buscando o mesmo vídeo, espera ele.
+    lock_path = cache_path + ".lock"
+    try:
+        lock_age = time.time() - os.path.getmtime(lock_path)
+    except OSError:
+        lock_age = None
+    if lock_age is not None and lock_age < 30 and not force:
+        deadline = time.time() + overall_timeout + 3
+        while time.time() < deadline:
+            time.sleep(0.2)
+            payload = read_submenu_cache(cache_path)
+            if submenu_cache_fresh(payload) and \
+                    payload.get("version") == VERSION and \
+                    payload.get("video") == video_path:
+                return payload, True, time.time() - started
+    log_messages = []
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(lock_path, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except OSError:
+        pass
+    try:
+        parsed = parse_filename(video_path)
+        fn = search_fn or search_all
+        results, errors = fn(
+            parsed, lang, config or {}, video_path=video_path,
+            log=log_messages.append, parallel=True,
+            overall_timeout=overall_timeout)
+        payload = build_submenu_payload(
+            video_path, lang, results, errors, log_messages)
+    except Exception as e:
+        payload = build_submenu_payload(video_path, lang, [], {},
+                                        log_messages)
+        payload["status"] = "error"
+        payload["error"] = str(e)[:200]
+    finally:
+        try:
+            os.unlink(lock_path)
+        except OSError:
+            pass
+    payload["elapsed_ms"] = int((time.time() - started) * 1000)
+    try:
+        write_submenu_cache(cache_path, payload)
+    except OSError:
+        pass
+    return payload, False, time.time() - started
+
+
+# -------------------------------------------------------------- registro ---
+def registry_entries(process_exe_path, app_py_path, icon_path):
+    """Item simples (reserva): abre a janela completa do app."""
+    command = '"%s" "%s" --gui "%%1"' % (process_exe_path, app_py_path)
+    entries = []
+    for ext in VIDEO_EXTS:
+        base = ("Software\\Classes\\SystemFileAssociations\\%s\\shell\\"
+                "%s" % (ext, SIMPLE_MENU_KEY))
+        entries.append((base, "", MENU_LABEL))
+        entries.append((base, "Icon", '"%s",0' % icon_path))
+        entries.append((base + "\\command", "", command))
+    return entries
+
+
+def submenu_registry_entries(dll_path):
+    """Entradas do submenu COM (HKCU, sem admin). Mesmo CLSID de antes."""
+    entries = [
+        ("Software\\Classes\\CLSID\\%s" % MENU_CLSID, "", APP_NAME),
+        ("Software\\Classes\\CLSID\\%s\\InprocServer32" % MENU_CLSID,
+         "", dll_path),
+        ("Software\\Classes\\CLSID\\%s\\InprocServer32" % MENU_CLSID,
+         "ThreadingModel", "Apartment"),
+    ]
+    for ext in VIDEO_EXTS:
+        entries.append((
+            "Software\\Classes\\SystemFileAssociations\\%s\\shellex\\"
+            "ContextMenuHandlers\\%s" % (ext, MENU_HANDLER_NAME),
+            "", MENU_CLSID))
+    return entries
+
+
+def old_menu_registry_paths():
+    """Chaves das versões antigas (nome anterior), para migrar sem duplicar."""
+    paths = []
+    for ext in VIDEO_EXTS:
+        paths.append(
+            "Software\\Classes\\SystemFileAssociations\\%s\\shellex\\"
+            "ContextMenuHandlers\\%s" % (ext, OLD_MENU_HANDLER_NAME))
+        paths.append(
+            "Software\\Classes\\SystemFileAssociations\\%s\\shell\\%s"
+            % (ext, OLD_SIMPLE_MENU_KEY))
+    return paths
+
+
+def _write_registry(entries):
+    import winreg
+    for key_path, value_name, value in entries:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            winreg.SetValueEx(key, value_name, 0, winreg.REG_SZ, value)
+
+
+def _read_registry(key_path, value_name=""):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+        value, _ = winreg.QueryValueEx(key, value_name)
+        return value
+
+
+def _delete_registry_tree(key_path):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            while True:
+                try:
+                    sub = winreg.EnumKey(key, 0)
+                except OSError:
+                    break
+                _delete_registry_tree(key_path + "\\" + sub)
+    except OSError:
+        return
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key_path)
+    except OSError:
+        pass
+
+
+def _remove_old_menu_entries():
+    for path in old_menu_registry_paths():
+        _delete_registry_tree(path)
+
+
+def install_context_menu(process_exe_path, app_py_path, icon_path):
+    """Item simples (reserva se o submenu falhar), já com nome novo."""
+    _write_registry(registry_entries(process_exe_path, app_py_path,
+                                     icon_path))
+    _remove_old_menu_entries()
+
+
+def remove_context_menu():
+    """Remove o item simples (novo e antigo)."""
+    for ext in VIDEO_EXTS:
+        for key_name in (SIMPLE_MENU_KEY, OLD_SIMPLE_MENU_KEY):
+            _delete_registry_tree(
+                "Software\\Classes\\SystemFileAssociations\\%s\\shell\\%s"
+                % (ext, key_name))
+
+
+def install_submenu(dll_path):
+    """Registra o submenu e remove itens antigos/simples (sem duplicar).
+
+    Levanta exceção se a DLL não existir ou o registro não conferir,
+    para quem chamou poder restaurar o item simples.
+    """
+    if not dll_path or not os.path.isfile(dll_path):
+        raise SourceError("A DLL do submenu não foi encontrada.")
+    _write_registry(submenu_registry_entries(dll_path))
+    if not submenu_installed(dll_path):
+        raise SourceError("O registro do submenu não conferiu.")
+    _remove_old_menu_entries()
+    remove_context_menu()
+
+
+def remove_submenu():
+    for ext in VIDEO_EXTS:
+        for handler in (MENU_HANDLER_NAME, OLD_MENU_HANDLER_NAME):
+            _delete_registry_tree(
+                "Software\\Classes\\SystemFileAssociations\\%s\\shellex\\"
+                "ContextMenuHandlers\\%s" % (ext, handler))
+    _delete_registry_tree("Software\\Classes\\CLSID\\%s" % MENU_CLSID)
+
+
+def remove_all_context_menus():
+    remove_submenu()
+    remove_context_menu()
+
+
+def simple_menu_installed():
+    for key_name in (SIMPLE_MENU_KEY, OLD_SIMPLE_MENU_KEY):
+        try:
+            if _read_registry(
+                    "Software\\Classes\\SystemFileAssociations\\.mkv\\"
+                    "shell\\%s\\command" % key_name):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def old_menu_present():
+    """True se ainda há handler/item simples com o nome antigo."""
+    try:
+        if _read_registry(
+                "Software\\Classes\\SystemFileAssociations\\.mkv\\shellex\\"
+                "ContextMenuHandlers\\%s" % OLD_MENU_HANDLER_NAME):
+            return True
+    except Exception:
+        pass
+    try:
+        return bool(_read_registry(
+            "Software\\Classes\\SystemFileAssociations\\.mkv\\shell\\"
+            "%s\\command" % OLD_SIMPLE_MENU_KEY))
+    except Exception:
+        return False
+
+
+def submenu_installed(dll_path=None):
+    try:
+        handler = _read_registry(
+            "Software\\Classes\\SystemFileAssociations\\.mkv\\shellex\\"
+            "ContextMenuHandlers\\%s" % MENU_HANDLER_NAME)
+        if str(handler).upper() != MENU_CLSID.upper():
+            return False
+        inproc = _read_registry(
+            "Software\\Classes\\CLSID\\%s\\InprocServer32" % MENU_CLSID)
+        if not inproc or not os.path.isfile(inproc):
+            return False
+        if dll_path and os.path.normcase(os.path.abspath(inproc)) != \
+                os.path.normcase(os.path.abspath(dll_path)):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def context_menu_status(dll_path=None):
+    if submenu_installed(dll_path) and not old_menu_present():
+        return "submenu"
+    if old_menu_present():
+        return "antigo"
+    if simple_menu_installed():
+        return "simples"
+    if submenu_installed(dll_path):
+        return "submenu"
+    return None
+
+
+def context_menu_installed():
+    return context_menu_status() is not None
