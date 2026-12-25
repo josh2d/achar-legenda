@@ -6,56 +6,96 @@
 <title>Achar Legenda — legendas em português pelo botão direito</title>
 <meta name="description" content="Aplicativo Windows gratuito que acha legendas em português (Brasil) pelo botão direito no arquivo de vídeo.">
 <style>
-  :root{--bg:#0d1526;--card:#16223c;--text:#eef3ff;--muted:#a9b8d8;--accent:#ffb02e;--accent2:#2ee6a8}
+  :root{--bg:#0d1526;--card:#16223c;--card2:#1c2a4a;--text:#eef3ff;--muted:#a9b8d8;--accent:#ffb02e;--accent2:#2ee6a8;--line:rgba(255,255,255,.09)}
   *{box-sizing:border-box} body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:linear-gradient(160deg,#0d1526,#12244d 55%,#0d2b2b);color:var(--text)}
-  main{max-width:880px;margin:0 auto;padding:48px 20px 32px}
-  .logo{width:96px;height:96px;border-radius:24px;background:linear-gradient(145deg,#1e9e6a,#2563eb 60%,#7c3aed);display:flex;align-items:center;justify-content:center;font-size:52px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
-  h1{font-size:44px;margin:20px 0 8px} .sub{font-size:19px;color:var(--muted);max-width:640px;line-height:1.55}
-  .btn{display:inline-block;margin:26px 0 10px;background:var(--accent);color:#231600;font-weight:700;font-size:19px;padding:16px 30px;border-radius:14px;text-decoration:none;box-shadow:0 8px 24px rgba(255,176,46,.35)}
+  main{max-width:920px;margin:0 auto;padding:48px 20px 32px}
+  .hero{text-align:center}
+  .logo{width:110px;height:110px;margin:0 auto;border-radius:26px;background:linear-gradient(145deg,#1e9e6a,#2563eb 60%,#7c3aed);display:flex;align-items:center;justify-content:center;box-shadow:0 14px 36px rgba(0,0,0,.45)}
+  h1{font-size:48px;margin:22px 0 8px} .sub{font-size:19px;color:var(--muted);max-width:660px;margin:0 auto;line-height:1.55}
+  .btn{display:inline-block;margin:28px 0 10px;background:var(--accent);color:#231600;font-weight:700;font-size:20px;padding:17px 34px;border-radius:14px;text-decoration:none;box-shadow:0 8px 24px rgba(255,176,46,.35)}
   .btn:hover{filter:brightness(1.07)} .free{color:var(--accent2);font-weight:600}
-  section{background:var(--card);border:1px solid rgba(255,255,255,.08);border-radius:18px;padding:24px 26px;margin:22px 0}
-  h2{margin:0 0 14px;font-size:24px} ol,ul{line-height:1.75;color:var(--muted);padding-left:22px;margin:0}
-  ol b,ul b{color:var(--text)} code{background:rgba(255,255,255,.09);padding:1px 6px;border-radius:6px;color:var(--text)}
-  .demo{background:#0a1120;border-radius:14px;padding:18px;font-size:15px;line-height:1.9;color:var(--muted)}
-  .demo .menu{background:#1c2a4a;border-radius:10px;padding:10px 14px;display:inline-block;color:var(--text)}
-  .demo .pick{color:var(--accent2);font-weight:700}
-  footer{margin-top:36px;padding-top:20px;border-top:1px solid rgba(255,255,255,.12);color:var(--muted);line-height:1.8;font-size:15px}
-  footer a{color:var(--accent)} a{color:var(--accent)}
+  section{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:26px 28px;margin:24px 0}
+  h2{margin:0 0 16px;font-size:25px} p{color:var(--muted);line-height:1.65}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+  .step{background:var(--card2);border-radius:14px;padding:18px}
+  .step .n{width:34px;height:34px;border-radius:50%;background:var(--accent);color:#231600;font-weight:800;display:flex;align-items:center;justify-content:center;margin-bottom:10px}
+  .step b{display:block;margin-bottom:6px} .step span{color:var(--muted);line-height:1.55;font-size:15px}
+  ul{line-height:1.8;color:var(--muted);padding-left:22px;margin:0} ul b{color:var(--text)}
+  code{background:rgba(255,255,255,.09);padding:1px 6px;border-radius:6px;color:var(--text)}
+  .demo{background:#0a1120;border:1px solid var(--line);border-radius:16px;padding:22px;min-height:300px}
+  .file{display:inline-flex;align-items:center;gap:10px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:12px 16px;cursor:pointer;font-size:15px;color:var(--text)}
+  .file:hover{border-color:var(--accent)} .hint{color:var(--muted);font-size:14px;margin-top:12px}
+  .menu{margin-top:16px;background:#f4f6fb;color:#1b2436;border-radius:10px;padding:6px;width:min(380px,100%);box-shadow:0 16px 40px rgba(0,0,0,.5);display:none}
+  .menu.open{display:block}
+  .menu .item{padding:9px 12px;border-radius:7px;display:flex;justify-content:space-between;align-items:center;cursor:pointer;font-size:15px}
+  .menu .item:hover{background:#e3ebff} .menu .dim{color:#7a8699;cursor:default} .menu .dim:hover{background:none}
+  .submenu{margin:4px 0 4px 18px;border-left:3px solid #d5def2;padding-left:6px;display:none}
+  .submenu.open{display:block}
+  .sub-item{padding:8px 10px;border-radius:7px;cursor:pointer;font-size:14px;line-height:1.45}
+  .sub-item:hover{background:#e3ebff} .stars{color:#f59e0b} .exact{color:#0a8a5f;font-weight:700}
+  .progress{height:12px;background:rgba(255,255,255,.12);border-radius:8px;overflow:hidden;margin-top:18px;display:none}
+  .progress i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .25s}
+  .done{margin-top:18px;background:rgba(46,230,168,.12);border:1px solid rgba(46,230,168,.4);border-radius:12px;padding:16px 18px;display:none;line-height:1.7}
+  .done b{color:var(--accent2)} .again{margin-top:12px;background:none;border:1px solid var(--accent);color:var(--accent);padding:9px 18px;border-radius:10px;cursor:pointer;font-weight:600}
+  footer{margin-top:36px;padding-top:20px;border-top:1px solid var(--line);color:var(--muted);line-height:1.8;font-size:15px}
+  footer a,a{color:var(--accent)}
 </style>
 </head>
 <body>
 <main>
-  <div class="logo">💬</div>
-  <h1>Achar Legenda</h1>
-  <p class="sub">Legendas em <b>português (Brasil)</b> para o seu filme ou série, direto pelo <b>botão direito</b> no arquivo de vídeo. Sem abrir navegador, sem caçar site por site.</p>
-  <a class="btn" href="https://github.com/josh2d/achar-legenda/releases/latest">⬇️ Baixar grátis para Windows</a>
-  <p class="free">100% gratuito e sem fins lucrativos — proibido vender ou cobrar.</p>
+  <div class="hero">
+    <div class="logo" aria-hidden="true">
+      <svg width="72" height="72" viewBox="0 0 100 100"><rect x="10" y="18" width="66" height="46" rx="12" fill="#fff"/><path d="M28 64 L24 82 L44 64 Z" fill="#fff"/><rect x="20" y="30" width="46" height="7" rx="3.5" fill="#2563eb"/><rect x="20" y="43" width="34" height="7" rx="3.5" fill="#1e9e6a"/><circle cx="72" cy="70" r="17" fill="none" stroke="#ffb02e" stroke-width="8"/><line x1="84" y1="82" x2="95" y2="93" stroke="#ffb02e" stroke-width="9" stroke-linecap="round"/></svg>
+    </div>
+    <h1>Achar Legenda</h1>
+    <p class="sub">Legendas em <b>português (Brasil)</b> para o seu filme ou série, direto pelo <b>botão direito</b> no arquivo de vídeo. Sem abrir navegador, sem caçar site por site.</p>
+    <a class="btn" href="https://github.com/josh2d/achar-legenda/releases/latest">⬇️ Baixar grátis para Windows</a>
+    <p class="free">100% gratuito e sem fins lucrativos — proibido vender ou cobrar.</p>
+  </div>
 
   <section>
-    <h2>Como funciona</h2>
+    <h2>🎬 Veja funcionando</h2>
+    <p>Clique no filme aqui embaixo e teste como é no Windows:</p>
     <div class="demo">
-      🎬 <code>Meu.Filme.2024.1080p.BluRay.x264.mkv</code><br>
-      <span class="menu">Botão direito → <b>Achar legenda</b> → caixinha com as legendas em português</span><br>
-      <span class="pick">✔ igual ao seu arquivo</span> — clique e a legenda baixa do ladinho do filme, com o mesmo nome + <code>.srt</code>. Pronto!
+      <button class="file" id="fileBtn" type="button">🎞️ Meu.Filme.2024.1080p.BluRay.x264.mkv</button>
+      <div class="hint" id="hint">👆 Clique no arquivo, como se fosse o botão direito do mouse.</div>
+      <div class="menu" id="menu">
+        <div class="item dim">Abrir</div>
+        <div class="item dim">Abrir com…</div>
+        <div class="item" id="acharItem"><span>💬 <b>Achar legenda</b></span><span>›</span></div>
+        <div class="submenu" id="submenu">
+          <div class="sub-item" data-pick="1"><span class="stars">★★★</span> <span class="exact">✔ igual ao seu arquivo</span><br>OpenSubtitles — Meu.Filme.2024.1080p.BluRay.x264</div>
+          <div class="sub-item" data-pick="1"><span class="stars">★★☆</span> Subtitle Cat — Meu.Filme.2024.1080p.WEBRip</div>
+          <div class="sub-item" data-pick="1"><span class="stars">★☆☆</span> Moviesubtitles.org — Meu Filme (2024)</div>
+          <div class="sub-item" style="color:#7a8699;cursor:default">Abrir Achar Legenda completo</div>
+        </div>
+        <div class="item dim">Propriedades</div>
+      </div>
+      <div class="progress" id="progress"><i id="bar"></i></div>
+      <div class="done" id="done">
+        <b>✔ Pronto! Legenda baixada.</b><br>
+        📄 <code>Meu.Filme.2024.1080p.BluRay.x264.srt</code> — salva do ladinho do filme, com o mesmo nome. O player reconhece sozinho.<br>
+        <button class="again" id="againBtn" type="button">Testar de novo</button>
+      </div>
     </div>
   </section>
 
   <section>
     <h2>Como usar</h2>
-    <ol>
-      <li>Baixe o <b>AcharLegenda.exe</b> e abra <b>uma vez</b>. Ele se instala sozinho, mostra um avisinho e fecha — é assim mesmo.</li>
-      <li>Clique com o <b>botão direito</b> no filme/série (no Windows 11, pode estar em <b>"Mostrar mais opções"</b>).</li>
-      <li>Passe o mouse em <b>"Achar legenda"</b> e clique na legenda que quiser. Ela é salva na mesma pasta do vídeo e o player reconhece sozinho.</li>
-    </ol>
+    <div class="steps">
+      <div class="step"><div class="n">1</div><b>Baixe e abra uma vez</b><span>Baixe o <code>AcharLegenda.exe</code> e abra. Ele se instala sozinho, mostra um avisinho e fecha — é assim mesmo, o botão direito já fica funcionando.</span></div>
+      <div class="step"><div class="n">2</div><b>Botão direito no filme</b><span>Clique com o botão direito no filme/série e passe o mouse em <b>"Achar legenda"</b>. No Windows 11, pode estar em "Mostrar mais opções".</span></div>
+      <div class="step"><div class="n">3</div><b>Clique na legenda</b><span>A caixinha mostra as legendas em português, as que mais combinam primeiro. Clicou, baixou: fica do ladinho do vídeo, com o mesmo nome + <code>.srt</code>.</span></div>
+    </div>
   </section>
 
   <section>
     <h2>O que ele faz</h2>
     <ul>
-      <li>Busca <b>literalmente pelo nome do arquivo</b> e pelo título/ano ao mesmo tempo — a legenda igualzinha à edição do seu arquivo vem primeiro.</li>
-      <li>Fontes automáticas: <b>OpenSubtitles, Addic7ed, Moviesubtitles.org e Subtitle Cat</b>, e mais 8 fontes na aba Fontes do aplicativo.</li>
+      <li>Busca <b>literalmente pelo nome do arquivo</b> e pelo título/ano ao mesmo tempo — a legenda igualzinha à edição do seu arquivo vem primeiro, marcada com <b>"✔ igual ao seu arquivo"</b>.</li>
+      <li>Fontes automáticas: <b>OpenSubtitles, Addic7ed (séries), Moviesubtitles.org (filmes) e Subtitle Cat</b>, e mais 8 fontes na aba Fontes do aplicativo.</li>
       <li>Arquivo único, sem .bat, sem CMD, sem instalar Python e sem pedir administrador.</li>
-      <li>Download seguro: só arquivos de legenda são extraídos; executáveis são rejeitados.</li>
+      <li>Download seguro: só arquivos de legenda são extraídos; executáveis e caminhos perigosos são rejeitados.</li>
       <li>Sem assinatura digital: se o SmartScreen avisar, clique em <b>"Mais informações" → "Executar assim mesmo"</b>.</li>
     </ul>
   </section>
@@ -66,5 +106,34 @@
     <p>Projeto inspirado no Legendas Brasil. Achar Legenda • josh2d</p>
   </footer>
 </main>
+<script>
+  var fileBtn=document.getElementById('fileBtn'),menu=document.getElementById('menu'),
+      submenu=document.getElementById('submenu'),hint=document.getElementById('hint'),
+      progress=document.getElementById('progress'),bar=document.getElementById('bar'),
+      done=document.getElementById('done');
+  fileBtn.addEventListener('click',function(){
+    menu.classList.add('open');
+    hint.textContent='👆 Agora clique em "Achar legenda".';
+  });
+  document.getElementById('acharItem').addEventListener('click',function(){
+    submenu.classList.add('open');
+    hint.textContent='👆 A caixinha abriu! Clique numa legenda.';
+  });
+  document.querySelectorAll('[data-pick]').forEach(function(el){
+    el.addEventListener('click',function(){
+      menu.classList.remove('open'); submenu.classList.remove('open');
+      hint.textContent='Baixando a legenda…';
+      progress.style.display='block'; bar.style.width='0';
+      var p=0,iv=setInterval(function(){
+        p+=20; bar.style.width=p+'%';
+        if(p>=100){clearInterval(iv);progress.style.display='none';hint.textContent='';done.style.display='block';}
+      },220);
+    });
+  });
+  document.getElementById('againBtn').addEventListener('click',function(){
+    done.style.display='none';
+    hint.textContent='👆 Clique no arquivo, como se fosse o botão direito do mouse.';
+  });
+</script>
 </body>
 </html>
