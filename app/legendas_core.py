@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-VERSION = "1.2.6"
+VERSION = "1.2.7"
 APP_NAME = "Achar Legenda"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -32,13 +32,21 @@ def launch_mode(args):
     Sem argumentos (dois cliques no .exe): instala/atualiza o submenu,
     mostra um aviso curtinho e fecha sozinho. Com --gui/--completo ou
     com o caminho de um vídeo: abre a janela completa e fica aberto.
+    Com --pasta <pasta> (botão direito numa pasta): abre a janelinha
+    da temporada, para baixar as legendas de vários vídeos de uma vez.
     """
     args = list(args or [])
+    if "--pasta" in args:
+        idx = args.index("--pasta")
+        folder = args[idx + 1] if idx + 1 < len(args) else None
+        return ("pasta", folder)
     video = None
     for arg in args:
         if arg and not arg.startswith("--"):
             video = arg
             break
+    if video and os.path.isdir(video):
+        return ("pasta", video)
     if "--gui" in args or "--completo" in args or "--demo" in args or video:
         return ("gui", video)
     return ("install-close", None)
@@ -63,13 +71,19 @@ FALLBACK_EXE_NAME = "pythonw.exe"
 MENU_HANDLER_NAME = "AcharLegenda"
 OLD_MENU_HANDLER_NAME = "BuscadorDeLegendas"  # v1.1.0 e anteriores
 SIMPLE_MENU_KEY = "AcharLegenda"
+# Botão direito numa pasta (e no fundo de uma pasta aberta): abre a
+# janelinha da temporada. Item simples com logo, sem submenu.
+FOLDER_MENU_KEYS = [
+    "Software\\Classes\\Directory\\shell\\%s" % SIMPLE_MENU_KEY,
+    "Software\\Classes\\Directory\\Background\\shell\\%s"
+    % SIMPLE_MENU_KEY,
+]
 OLD_SIMPLE_MENU_KEY = "BuscadorDeLegendas"
 SUBMENU_CACHE_TTL = 30 * 60  # segundos
-# v7 (v1.2.6): cache gravado por versão anterior não é
+# v8 (v1.2.7): cache gravado por versão anterior não é
 # reaproveitado (a DLL lê o arquivo direto, sem conferir a versão
-# dentro do JSON) — a busca agora inclui a impressão digital do
-# arquivo. A DLL usa o mesmo marcador no nome do arquivo.
-SUBMENU_CACHE_VERSION = "v7"
+# dentro do JSON). A DLL usa o mesmo marcador no nome do arquivo.
+SUBMENU_CACHE_VERSION = "v8"
 SUBMENU_MAX_ITEMS = 10
 SUBMENU_LABEL_MAX = 90
 
@@ -1536,6 +1550,165 @@ def download_result(result, config=None):
                             result.get("episode"))
 
 
+# ------------------------------------------- pasta / temporada (lote) ----
+FOLDER_MAX_VIDEOS = 200
+
+
+def _natural_key(text):
+    return [int(part) if part.isdigit() else part.lower()
+            for part in re.split(r"(\d+)", text)]
+
+
+def subtitle_beside(video_path):
+    """Legenda que já existe ao lado do vídeo (mesmo nome), ou None."""
+    folder = os.path.dirname(os.path.abspath(video_path))
+    stem = os.path.splitext(os.path.basename(video_path))[0].lower()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for name in names:
+        base, ext = os.path.splitext(name)
+        if base.lower() == stem and ext.lower() in SUBTITLE_EXTS:
+            return os.path.join(folder, name)
+    return None
+
+
+def scan_folder(folder, limit=FOLDER_MAX_VIDEOS):
+    """Vídeos da pasta e das subpastas, prontos para a janelinha.
+
+    Quem já tem legenda ao lado vem desmarcado (para não baixar de
+    novo à toa); quem não tem vem marcado. Ordenado pelo caminho
+    relativo, com episódios em ordem natural (E2 antes de E10).
+    """
+    folder = os.path.abspath(folder or "")
+    found = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(
+            (d for d in dirs if not d.startswith(".")),
+            key=_natural_key)
+        # Legendas desta pasta, para conferir sem reler o disco.
+        subtitles = {}
+        for name in files:
+            base, ext = os.path.splitext(name)
+            if ext.lower() in SUBTITLE_EXTS:
+                subtitles.setdefault(base.lower(), name)
+        for name in files:
+            if os.path.splitext(name)[1].lower() not in VIDEO_EXTS:
+                continue
+            path = os.path.join(root, name)
+            stem = os.path.splitext(name)[0]
+            existing = subtitles.get(stem.lower())
+            found.append({
+                "path": path,
+                "name": name,
+                "rel": os.path.relpath(path, folder),
+                "has_subtitle": bool(existing),
+                "subtitle_path": (os.path.join(root, existing)
+                                  if existing else None),
+                "selected": not existing,
+            })
+    found.sort(key=lambda item: _natural_key(item["rel"]))
+    total = len(found)
+    return {"folder": folder, "items": found[:limit], "total": total,
+            "limit": limit, "truncated": total > limit}
+
+
+def download_best_subtitle(video_path, config=None, lang="pt-BR",
+                           log=None, search_fn=None, download_fn=None):
+    """Baixa a melhor legenda de um vídeo e salva ao lado dele.
+
+    Mesma ordem de sempre: impressão digital no topo, depois
+    igualzinha à edição, depois as mais parecidas. Se a primeira
+    falhar no download, tenta as próximas da lista.
+    """
+    config = config or {}
+    parsed = parse_filename(video_path)
+    search = search_fn or search_all
+    download = download_fn or download_result
+    results, _errors = search(
+        parsed, lang, config, video_path=video_path, log=log,
+        parallel=True, overall_timeout=25)
+    if not results:
+        lang_name = {"pt-BR": "português"}.get(
+            lang, LANGUAGES.get(lang, {}).get("label", lang))
+        return {"ok": False, "video": video_path,
+                "motivo": "não achei legenda em %s para este vídeo"
+                          % lang_name}
+    last_error = None
+    for result in results[:10]:
+        result = dict(result)
+        if result.get("season") is None:
+            result["season"] = parsed.get("season")
+            result["episode"] = parsed.get("episode")
+        try:
+            ext, data, _inner = download(result, config)
+            text = decode_subtitle_text(data)
+            if "-->" not in text and "[Script Info]" not in text \
+                    and "WEBVTT" not in text[:100]:
+                raise SourceError(
+                    "a legenda baixada veio estranha, sem tempos")
+            dest = os.path.splitext(video_path)[0] + \
+                (".srt" if ext == ".srt" else ext)
+            with open(dest, "wb") as f:
+                f.write(text.encode("utf-8"))
+            return {"ok": True, "video": video_path, "dest": dest,
+                    "source": result.get("source"),
+                    "release": result.get("release"),
+                    "bytes": len(text.encode("utf-8")),
+                    "timestamps": text.count("-->")}
+        except Exception as e:
+            last_error = str(e)
+    return {"ok": False, "video": video_path,
+            "motivo": "achei legenda, mas não consegui baixar (%s)"
+                      % (last_error or "erro desconhecido")[:120]}
+
+
+def batch_summary_text(summary):
+    baixadas = len(summary.get("baixadas") or [])
+    sem = len(summary.get("sem") or [])
+    if baixadas == 1:
+        head = "Baixei 1 legenda"
+    else:
+        head = "Baixei %d legendas" % baixadas
+    if sem == 0:
+        return head + ", não ficou nenhum sem. ✔"
+    if sem == 1:
+        return head + ", 1 ficou sem legenda."
+    return head + ", %d ficaram sem legenda." % sem
+
+
+def run_batch(video_paths, config=None, lang="pt-BR", progress=None,
+              log=None, download_one=None):
+    """Baixa as legendas dos vídeos marcados, um por um.
+
+    Falha num episódio não para os outros. progress(atual, total,
+    video, resultado_ou_None) é chamado antes de cada vídeo (com
+    resultado None) e depois dele (com o resultado).
+    """
+    config = config or {}
+    one = download_one or download_best_subtitle
+    videos = list(video_paths or [])
+    summary = {"baixadas": [], "sem": [], "total": len(videos)}
+    for index, video in enumerate(videos, start=1):
+        if progress:
+            progress(index, len(videos), video, None)
+        try:
+            result = one(video, config=config, lang=lang, log=log)
+        except Exception as e:
+            result = {"ok": False, "video": video,
+                      "motivo": "deu um erro inesperado (%s)"
+                                % str(e)[:120]}
+        if result.get("ok"):
+            summary["baixadas"].append(result)
+        else:
+            summary["sem"].append(result)
+        if progress:
+            progress(index, len(videos), video, result)
+    summary["text"] = batch_summary_text(summary)
+    return summary
+
+
 def source_search_url(source, parsed):
     q = parsed["title"]
     if parsed.get("season") is not None:
@@ -1731,6 +1904,23 @@ def registry_entries(process_exe_path, app_py_path, icon_path):
     return entries
 
 
+def folder_registry_entries(process_exe_path, app_py_path, icon_path):
+    """Item "Achar legenda" no botão direito de uma pasta.
+
+    Na pasta: --pasta "%1". No fundo de uma pasta aberta: --pasta
+    "%V" (a pasta atual). Mesmo nome e logo do item dos vídeos.
+    """
+    entries = []
+    for base, placeholder in [(FOLDER_MENU_KEYS[0], "%1"),
+                              (FOLDER_MENU_KEYS[1], "%V")]:
+        command = ('"%s" "%s" --pasta "%s"'
+                   % (process_exe_path, app_py_path, placeholder))
+        entries.append((base, "", MENU_LABEL))
+        entries.append((base, "Icon", '"%s",0' % icon_path))
+        entries.append((base + "\\command", "", command))
+    return entries
+
+
 def submenu_registry_entries(dll_path):
     """Entradas do submenu COM (HKCU, sem admin). Mesmo CLSID de antes."""
     entries = [
@@ -1799,14 +1989,18 @@ def _remove_old_menu_entries():
 
 
 def install_context_menu(process_exe_path, app_py_path, icon_path):
-    """Item simples (reserva se o submenu falhar), já com nome novo."""
+    """Item simples (reserva se o submenu falhar), já com nome novo.
+
+    Inclui o item da pasta (temporada), que é simples nos dois modos.
+    """
     _write_registry(registry_entries(process_exe_path, app_py_path,
                                      icon_path))
+    _write_registry(folder_registry_entries(process_exe_path,
+                                            app_py_path, icon_path))
     _remove_old_menu_entries()
 
 
-def remove_context_menu():
-    """Remove o item simples (novo e antigo)."""
+def _remove_simple_video_menu():
     for ext in VIDEO_EXTS:
         for key_name in (SIMPLE_MENU_KEY, OLD_SIMPLE_MENU_KEY):
             _delete_registry_tree(
@@ -1814,19 +2008,37 @@ def remove_context_menu():
                 % (ext, key_name))
 
 
-def install_submenu(dll_path):
+def remove_folder_menu():
+    """Remove o item da pasta (botão direito na pasta/fundo dela)."""
+    for base in FOLDER_MENU_KEYS:
+        _delete_registry_tree(base)
+
+
+def remove_context_menu():
+    """Remove o item simples dos vídeos e o item da pasta."""
+    _remove_simple_video_menu()
+    remove_folder_menu()
+
+
+def install_submenu(dll_path, process_exe_path=None, app_py_path=None,
+                    icon_path=None):
     """Registra o submenu e remove itens antigos/simples (sem duplicar).
 
-    Levanta exceção se a DLL não existir ou o registro não conferir,
-    para quem chamou poder restaurar o item simples.
+    Com process_exe_path/app_py_path/icon_path, registra também o
+    item da pasta (temporada). Levanta exceção se a DLL não existir
+    ou o registro não conferir, para quem chamou poder restaurar o
+    item simples.
     """
     if not dll_path or not os.path.isfile(dll_path):
         raise SourceError("A DLL do submenu não foi encontrada.")
     _write_registry(submenu_registry_entries(dll_path))
+    if process_exe_path and app_py_path and icon_path:
+        _write_registry(folder_registry_entries(
+            process_exe_path, app_py_path, icon_path))
     if not submenu_installed(dll_path):
         raise SourceError("O registro do submenu não conferiu.")
     _remove_old_menu_entries()
-    remove_context_menu()
+    _remove_simple_video_menu()
 
 
 def remove_submenu():
@@ -1872,6 +2084,15 @@ def old_menu_present():
         return False
 
 
+def folder_menu_installed():
+    """Item da pasta registrado, apontando para o modo --pasta."""
+    try:
+        command = _read_registry(FOLDER_MENU_KEYS[0] + "\\command")
+        return bool(command) and "--pasta" in str(command)
+    except Exception:
+        return False
+
+
 def submenu_installed(dll_path=None):
     try:
         handler = _read_registry(
@@ -1892,14 +2113,17 @@ def submenu_installed(dll_path=None):
 
 
 def context_menu_status(dll_path=None):
-    if submenu_installed(dll_path) and not old_menu_present():
+    if submenu_installed(dll_path) and folder_menu_installed() \
+            and not old_menu_present():
         return "submenu"
     if old_menu_present():
         return "antigo"
     if simple_menu_installed():
         return "simples"
     if submenu_installed(dll_path):
-        return "submenu"
+        # Submenu de versão anterior, ainda sem o item da pasta:
+        # quem chama reinstala para completar (migração v1.2.7).
+        return "submenu" if folder_menu_installed() else "atualizar"
     return None
 
 

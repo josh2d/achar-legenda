@@ -187,7 +187,7 @@ class SubmenuCacheTest(unittest.TestCase):
         c = core.submenu_cache_filename(r"C:\Filmes\Outro.mkv")
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
-        self.assertTrue(a.startswith("submenu-v7-"))
+        self.assertTrue(a.startswith("submenu-v8-"))
         self.assertTrue(a.endswith(".json"))
 
     def test_payload_ttl_e_top10(self):
@@ -253,7 +253,7 @@ class SubmenuCacheTest(unittest.TestCase):
 class SubmenuRegistryTest(unittest.TestCase):
     def test_entradas_submenu(self):
         dll = (r"C:\Users\Carlos\AppData\Local\BuscadorDeLegendas\app"
-               r"\AcharLegendaMenu-1.2.6.dll")
+               r"\AcharLegendaMenu-1.2.7.dll")
         entries = core.submenu_registry_entries(dll)
         by_key = {(k, n): v for k, n, v in entries}
         inproc = ("Software\\Classes\\CLSID\\%s\\InprocServer32"
@@ -274,14 +274,14 @@ class AcharLegendaNomeTest(unittest.TestCase):
     def test_nome_e_versao(self):
         self.assertEqual(core.APP_NAME, "Achar Legenda")
         self.assertEqual(core.MENU_LABEL, "Achar legenda")
-        self.assertEqual(core.VERSION, "1.2.6")
-        self.assertEqual(core.MENU_DLL_NAME, "AcharLegendaMenu-1.2.6.dll")
+        self.assertEqual(core.VERSION, "1.2.7")
+        self.assertEqual(core.MENU_DLL_NAME, "AcharLegendaMenu-1.2.7.dll")
         # Mesmo CLSID de antes: migracao sem duplicar item.
         self.assertEqual(core.MENU_CLSID,
                          "{7B3F2A91-4C6D-4E8A-9F21-5A8C3D6E1B47}")
 
     def test_registro_sem_nome_antigo(self):
-        dll = r"C:\App\AcharLegendaMenu-1.2.6.dll"
+        dll = r"C:\App\AcharLegendaMenu-1.2.7.dll"
         entries = core.submenu_registry_entries(dll)
         values = [v for _k, _n, v in entries]
         keys = [k for k, _n, _v in entries]
@@ -504,7 +504,7 @@ class LiteralSearchTest(unittest.TestCase):
     def test_cache_versionado_nao_reusa_v120(self):
         video = "C:\\Filmes\\" + CARLOS_EXAMPLE
         name = core.submenu_cache_filename(video)
-        self.assertTrue(name.startswith("submenu-v7-"))
+        self.assertTrue(name.startswith("submenu-v8-"))
         old_key = ("%s|pt-BR" % video).encode("utf-8")
         old_name = "submenu-%016x.json" % core._fnv1a64(old_key)
         self.assertNotEqual(name, old_name)
@@ -527,7 +527,7 @@ class LiteralSearchTest(unittest.TestCase):
 
 
 class ProcessExeTest(unittest.TestCase):
-    """v1.2.6: processo aparece como "Achar Legenda" no Gerenciador."""
+    """Processo aparece como "Achar Legenda" no Gerenciador."""
 
     def test_nomes_do_processo(self):
         self.assertEqual(core.PROCESS_EXE_NAME, "AcharLegenda.exe")
@@ -561,7 +561,7 @@ class ProcessExeTest(unittest.TestCase):
         import make_process_exe
         with tempfile.TemporaryDirectory() as folder:
             out = os.path.join(folder, "AcharLegenda.exe")
-            make_process_exe.make_process_exe(source, icon, out, "1.2.6")
+            make_process_exe.make_process_exe(source, icon, out, "1.2.7")
             info = make_process_exe.inspect(out)
         version = next(r for r in info["resources"] if r["type"] == 16)
         self.assertEqual(version["strings"]["FileDescription"],
@@ -570,8 +570,8 @@ class ProcessExeTest(unittest.TestCase):
                          "Achar Legenda")
         self.assertEqual(version["strings"]["OriginalFilename"],
                          "AcharLegenda.exe")
-        self.assertEqual(version["strings"]["FileVersion"], "1.2.6")
-        self.assertEqual(version["fixed"]["file_version"], "1.2.6.0")
+        self.assertEqual(version["strings"]["FileVersion"], "1.2.7")
+        self.assertEqual(version["fixed"]["file_version"], "1.2.7.0")
         self.assertIn("Python Software Foundation",
                       version["strings"]["LegalCopyright"])
         group = next(r for r in info["resources"] if r["type"] == 14)
@@ -777,3 +777,169 @@ class ImpressaoDigitalTest(unittest.TestCase):
         self.assertIn("sublanguageid-pob", capturado["url"])
         self.assertTrue(out[0]["hash_match"])
 
+
+
+class PastaTemporadaTest(unittest.TestCase):
+    """v1.2.7: botão direito na pasta baixa a temporada de uma vez."""
+
+    def _make_tree(self, root):
+        season1 = os.path.join(root, "Temporada 1")
+        season2 = os.path.join(root, "Temporada 2")
+        os.makedirs(season1)
+        os.makedirs(season2)
+        names = [
+            (season1, "Breaking.Bad.S01E01.720p.BluRay.x264-REWARD.mkv"),
+            (season1, "Breaking.Bad.S01E02.720p.BluRay.x264-REWARD.mkv"),
+            (season1, "Breaking.Bad.S01E10.720p.BluRay.x264-REWARD.mkv"),
+            (season2, "Breaking.Bad.S02E01.720p.BluRay.x264-REWARD.mp4"),
+            (root, "leiame.txt"),
+            (root, "capa.jpg"),
+        ]
+        for folder, name in names:
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(b"x" * 1024)
+        # E02 já tem legenda ao lado: vem desmarcado.
+        with open(os.path.join(
+                season1,
+                "Breaking.Bad.S01E02.720p.BluRay.x264-REWARD.srt"),
+                "w", encoding="utf-8") as f:
+            f.write("1\n00:00:01,000 --> 00:00:02,000\nOi\n")
+        return season1
+
+    def test_varredura_subpastas_e_marcados(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._make_tree(root)
+            scan = core.scan_folder(root)
+            rels = [i["rel"] for i in scan["items"]]
+            self.assertEqual(scan["total"], 4)
+            self.assertFalse(scan["truncated"])
+            # Ordem natural: E02 antes de E10; subpastas incluídas.
+            self.assertIn("S01E01", rels[0])
+            self.assertIn("S01E02", rels[1])
+            self.assertIn("S01E10", rels[2])
+            self.assertIn("S02E01", rels[3])
+            by_rel = {i["rel"]: i for i in scan["items"]}
+            e02 = [i for i in scan["items"] if "S01E02" in i["rel"]][0]
+            e01 = [i for i in scan["items"] if "S01E01" in i["rel"]][0]
+            self.assertTrue(e02["has_subtitle"])
+            self.assertFalse(e02["selected"])  # já tem: desmarcado
+            self.assertFalse(e01["has_subtitle"])
+            self.assertTrue(e01["selected"])  # sem legenda: marcado
+            self.assertEqual(len(by_rel), 4)
+
+    def test_limite_de_videos(self):
+        with tempfile.TemporaryDirectory() as root:
+            for n in range(5):
+                with open(os.path.join(root, "Filme.%d.mkv" % n),
+                          "wb") as f:
+                    f.write(b"x")
+            scan = core.scan_folder(root, limit=3)
+            self.assertEqual(scan["total"], 5)
+            self.assertEqual(len(scan["items"]), 3)
+            self.assertTrue(scan["truncated"])
+
+    def test_pasta_vazia_e_inexistente(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(core.scan_folder(root)["items"], [])
+        self.assertEqual(
+            core.scan_folder(os.path.join(root, "nao-existe"))["total"], 0)
+
+    def test_registro_da_pasta(self):
+        entries = core.folder_registry_entries(
+            r"C:\App\python\AcharLegenda.exe", r"C:\App\app\app.py",
+            r"C:\App\app\icon.ico")
+        by_key = {(k, n): v for k, n, v in entries}
+        base = r"Software\Classes\Directory\shell\AcharLegenda"
+        self.assertEqual(by_key[(base, "")], "Achar legenda")
+        self.assertIn("icon.ico", by_key[(base, "Icon")])
+        self.assertTrue(by_key[(base + r"\command", "")]
+                        .endswith('--pasta "%1"'))
+        bg = r"Software\Classes\Directory\Background\shell\AcharLegenda"
+        self.assertTrue(by_key[(bg + r"\command", "")]
+                        .endswith('--pasta "%V"'))
+        # Sem nome antigo e sem admin: só HKCU\Software\Classes.
+        self.assertTrue(all(k.startswith("Software\\Classes\\Directory")
+                            for k, _n, _v in entries))
+
+    def test_launch_mode_pasta(self):
+        self.assertEqual(core.launch_mode(["--pasta", r"C:\Series\BB"]),
+                         ("pasta", r"C:\Series\BB"))
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(core.launch_mode([root]), ("pasta", root))
+
+    def test_melhor_legenda_tenta_proxima_se_falhar(self):
+        with tempfile.TemporaryDirectory() as root:
+            video = os.path.join(root, "Filme.2024.1080p.mkv")
+            with open(video, "wb") as f:
+                f.write(b"x" * 2048)
+
+            def fake_search(parsed, lang, config, video_path=None,
+                            log=None, parallel=False,
+                            overall_timeout=17):
+                return ([{"source": "A", "release": "a",
+                          "download": {"kind": "url", "url": "x"}},
+                         {"source": "B", "release": "b",
+                          "download": {"kind": "url", "url": "y"}}], {})
+
+            def fake_download(result, config=None):
+                if result["source"] == "A":
+                    raise core.SourceError("caiu")
+                return (".srt",
+                        b"1\n00:00:01,000 --> 00:00:02,000\nOi\n",
+                        "b.srt")
+
+            out = core.download_best_subtitle(
+                video, search_fn=fake_search,
+                download_fn=fake_download)
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["source"], "B")
+            self.assertEqual(out["timestamps"], 1)
+            self.assertTrue(os.path.isfile(
+                os.path.join(root, "Filme.2024.1080p.srt")))
+
+    def test_sem_legenda_motivo_simples(self):
+        with tempfile.TemporaryDirectory() as root:
+            video = os.path.join(root, "Filme.2024.mkv")
+            with open(video, "wb") as f:
+                f.write(b"x")
+            out = core.download_best_subtitle(
+                video,
+                search_fn=lambda *a, **k: ([], {}))
+            self.assertFalse(out["ok"])
+            self.assertIn("não achei legenda em português",
+                          out["motivo"])
+
+    def test_lote_falha_isolada_e_resumo(self):
+        videos = ["a.mkv", "b.mkv", "c.mkv"]
+        progress = []
+
+        def fake_one(video, config=None, lang="pt-BR", log=None):
+            if video == "b.mkv":
+                raise RuntimeError("rede caiu")
+            if video == "c.mkv":
+                return {"ok": False, "video": video,
+                        "motivo": "não achei legenda em português "
+                                  "para este vídeo"}
+            return {"ok": True, "video": video, "dest": "a.srt"}
+
+        summary = core.run_batch(
+            videos, download_one=fake_one,
+            progress=lambda cur, total, video, result:
+                progress.append((cur, total, video, result is None)))
+        self.assertEqual(len(summary["baixadas"]), 1)
+        self.assertEqual(len(summary["sem"]), 2)
+        self.assertEqual(
+            summary["text"],
+            "Baixei 1 legenda, 2 ficaram sem legenda.")
+        # Progresso chamado antes e depois de cada vídeo.
+        self.assertEqual(len(progress), 6)
+        self.assertEqual(progress[0], (1, 3, "a.mkv", True))
+        self.assertEqual(progress[-1], (3, 3, "c.mkv", False))
+
+    def test_resumo_tudo_baixado(self):
+        summary = core.run_batch(
+            ["a.mkv", "b.mkv"],
+            download_one=lambda video, config=None, lang="pt-BR",
+            log=None: {"ok": True, "video": video, "dest": "x.srt"})
+        self.assertEqual(summary["text"],
+                         "Baixei 2 legendas, não ficou nenhum sem. ✔")

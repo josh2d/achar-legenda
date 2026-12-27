@@ -1,4 +1,4 @@
-"""Achar Legenda v1.2.6 — janela, helper do submenu e download."""
+"""Achar Legenda v1.2.7 — janela, pasta/temporada, submenu e download."""
 import json
 import os
 import sys
@@ -53,7 +53,8 @@ def install_menu_with_fallback():
     """
     cfg = load_config()
     try:
-        core.install_submenu(MENU_DLL)
+        core.install_submenu(MENU_DLL, process_exe_path(),
+                             os.path.join(APP_DIR, "app.py"), ICON_ICO)
         mode = "submenu"
     except Exception as submenu_error:
         try:
@@ -175,11 +176,15 @@ def run_install_and_close():
     if mode == "submenu":
         body = ("Pronto! Clique com o botão direito num filme ou "
                 "série e passe o mouse em “Achar legenda”.\n"
+                "Numa pasta de série, o botão direito baixa as "
+                "legendas da temporada de uma vez.\n"
                 "Esta janelinha fecha sozinha — o Achar Legenda "
                 "continua funcionando no menu.")
     else:
         body = ("Pronto! Clique com o botão direito num filme ou "
                 "série e clique em “Achar legenda”.\n"
+                "Numa pasta de série, o botão direito baixa as "
+                "legendas da temporada de uma vez.\n"
                 "Esta janelinha fecha sozinha — o Achar Legenda "
                 "continua funcionando no menu.")
     _notice_window("Achar Legenda", "✔ Achar Legenda instalado!", body,
@@ -368,9 +373,323 @@ def main():
     mode, video = core.launch_mode(args)
     if mode == "install-close":
         return run_install_and_close()
+    if mode == "pasta":
+        run_folder_window(video)
+        return 0
     demo = "--demo" in args
     run_gui(video, demo=demo)
     return 0
+
+
+def run_folder_window(folder, parent=None):
+    """Janelinha da pasta/temporada: marca os vídeos e baixa de uma vez.
+
+    Quem já tem legenda vem desmarcado; quem não tem vem marcado.
+    Baixa a melhor legenda de cada marcado, um por um, com
+    progresso, e no fim mostra o resuminho.
+    """
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    config = load_config()
+    scan = core.scan_folder(folder or "")
+    items = scan["items"]
+
+    if parent is not None:
+        root = tk.Toplevel(parent)
+    else:
+        root = tk.Tk()
+    root.title("Achar Legenda — pasta")
+    root.geometry("860x620")
+    root.minsize(680, 440)
+    try:
+        if os.path.isfile(ICON_ICO):
+            root.iconbitmap(ICON_ICO)
+    except Exception:
+        pass
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except Exception:
+        pass
+    style.configure("Header.TLabel", font=("Segoe UI", 15, "bold"),
+                    foreground="#0b5563")
+    style.configure("Sub.TLabel", font=("Segoe UI", 10),
+                    foreground="#44565c")
+    style.configure("Accent.TButton", font=("Segoe UI", 11, "bold"),
+                    padding=(14, 7))
+    style.configure("Treeview", font=("Segoe UI", 10), rowheight=26)
+    style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
+
+    header = ttk.Frame(root, padding=(16, 12, 16, 4))
+    header.pack(fill="x")
+    try:
+        if os.path.isfile(ICON_PNG):
+            root._logo = tk.PhotoImage(file=ICON_PNG).subsample(5, 5)
+            ttk.Label(header, image=root._logo).pack(
+                side="left", padx=(0, 10))
+    except Exception:
+        pass
+    titles = ttk.Frame(header)
+    titles.pack(side="left", fill="x", expand=True)
+    ttk.Label(titles, text="Legendas da pasta",
+              style="Header.TLabel").pack(anchor="w")
+    ttk.Label(titles, text=scan["folder"] or folder or "",
+              style="Sub.TLabel").pack(anchor="w")
+
+    sem_legenda = sum(1 for i in items if not i["has_subtitle"])
+    com_legenda = len(items) - sem_legenda
+    if not items:
+        intro_text = ("Não achei nenhum vídeo nesta pasta nem nas "
+                      "subpastas dela.")
+    else:
+        intro_text = (
+            "Achei %d vídeo(s): %d sem legenda (marcados) e %d que "
+            "já têm legenda (desmarcados). Clique na caixinha para "
+            "marcar ou desmarcar, depois aperte “Baixar legendas”."
+            % (len(items), sem_legenda, com_legenda))
+        if scan["truncated"]:
+            intro_text += (
+                " Mostrando os primeiros %d de %d vídeos — se "
+                "precisar dos outros, abra a subpasta deles."
+                % (scan["limit"], scan["total"]))
+    ttk.Label(root, text=intro_text, style="Sub.TLabel",
+              wraplength=820, padding=(16, 4, 16, 8)).pack(
+                  anchor="w", fill="x")
+
+    tree = ttk.Treeview(root, columns=("check", "video", "status"),
+                        show="headings", selectmode="browse")
+    tree.heading("check", text="Baixar?")
+    tree.heading("video", text="Vídeo (pasta e subpastas)")
+    tree.heading("status", text="Situação")
+    tree.column("check", width=80, anchor="center", stretch=False)
+    tree.column("video", width=520, anchor="w")
+    tree.column("status", width=220, anchor="w")
+    tree.pack(fill="both", expand=True, padx=12, pady=(0, 6))
+
+    state = {"busy": False, "selected": {}}
+    for idx, item in enumerate(items):
+        state["selected"][idx] = bool(item["selected"])
+        tree.insert("", "end", iid=str(idx), values=(
+            "☑" if item["selected"] else "☐",
+            item["rel"],
+            "✔ já tem legenda" if item["has_subtitle"]
+            else "sem legenda"))
+
+    def refresh_row(idx):
+        values = list(tree.item(str(idx), "values"))
+        values[0] = "☑" if state["selected"][idx] else "☐"
+        tree.item(str(idx), values=values)
+
+    def toggle(idx):
+        if state["busy"] or idx not in state["selected"]:
+            return
+        state["selected"][idx] = not state["selected"][idx]
+        refresh_row(idx)
+
+    def on_click(event):
+        if tree.identify_column(event.x) != "#1":
+            return
+        row = tree.identify_row(event.y)
+        if row:
+            toggle(int(row))
+
+    def on_double(event):
+        row = tree.identify_row(event.y)
+        if row:
+            toggle(int(row))
+
+    tree.bind("<Button-1>", on_click)
+    tree.bind("<Double-1>", on_double)
+
+    progress = ttk.Progressbar(root, mode="determinate", maximum=100)
+    progress.pack(fill="x", padx=12, pady=(2, 4))
+    status_var = tk.StringVar(
+        value="Pronto para baixar." if items else
+        "Escolha outra pasta para procurar vídeos.")
+    ttk.Label(root, textvariable=status_var, style="Sub.TLabel",
+              padding=(16, 0, 16, 4)).pack(anchor="w", fill="x")
+    summary_var = tk.StringVar(value="")
+    ttk.Label(root, textvariable=summary_var,
+              font=("Segoe UI", 11, "bold"), foreground="#0b5563",
+              wraplength=820, padding=(16, 0, 16, 6)).pack(
+                  anchor="w", fill="x")
+
+    actions = ttk.Frame(root, padding=(12, 2, 12, 12))
+    actions.pack(fill="x")
+    download_btn = ttk.Button(actions, text="↓ Baixar legendas",
+                              style="Accent.TButton")
+    download_btn.pack(side="left")
+
+    def mark_only_missing():
+        for idx, item in enumerate(items):
+            state["selected"][idx] = not item["has_subtitle"]
+            refresh_row(idx)
+
+    def unmark_all():
+        for idx in range(len(items)):
+            state["selected"][idx] = False
+            refresh_row(idx)
+
+    def choose_other():
+        path = filedialog.askdirectory(
+            title="Escolher pasta da série/filmes")
+        if path:
+            root.destroy()
+            run_folder_window(path, parent=parent)
+
+    ttk.Button(actions, text="Marcar só sem legenda",
+               command=mark_only_missing).pack(side="left", padx=(10, 0))
+    ttk.Button(actions, text="Desmarcar todos",
+               command=unmark_all).pack(side="left", padx=(8, 0))
+    ttk.Button(actions, text="Outra pasta…",
+               command=choose_other).pack(side="left", padx=(8, 0))
+    ttk.Button(actions, text="Fechar",
+               command=root.destroy).pack(side="right")
+
+    def set_row_status(idx, text):
+        values = list(tree.item(str(idx), "values"))
+        values[2] = text
+        tree.item(str(idx), values=values)
+        tree.see(str(idx))
+
+    def do_batch():
+        if state["busy"]:
+            return
+        chosen = [idx for idx in range(len(items))
+                  if state["selected"][idx]]
+        if not chosen:
+            messagebox.showinfo(
+                "Nenhum vídeo marcado",
+                "Marque pelo menos um vídeo na caixinha para eu "
+                "baixar a legenda dele.")
+            return
+        state["busy"] = True
+        download_btn.configure(state="disabled")
+        summary_var.set("")
+        progress.configure(value=0, maximum=len(chosen))
+        by_path = {items[idx]["path"]: idx for idx in chosen}
+
+        def on_progress(current, total, video, result):
+            idx = by_path.get(video)
+
+            def update():
+                if result is None:
+                    status_var.set("Baixando %d de %d: %s"
+                                   % (current, total,
+                                      os.path.basename(video)))
+                    if idx is not None:
+                        set_row_status(idx, "procurando legenda…")
+                else:
+                    progress.configure(value=current)
+                    if idx is not None:
+                        if result.get("ok"):
+                            set_row_status(idx, "✔ legenda baixada")
+                        else:
+                            set_row_status(idx, "✖ ficou sem")
+            root.after(0, update)
+
+        def worker():
+            summary = core.run_batch(
+                [items[idx]["path"] for idx in chosen],
+                config=config, lang="pt-BR", progress=on_progress)
+
+            def finish():
+                state["busy"] = False
+                download_btn.configure(state="normal")
+                status_var.set("Terminou.")
+                detail = summary["text"]
+                if summary["sem"]:
+                    detail += "\nFicaram sem: " + "; ".join(
+                        "%s (%s)" % (os.path.basename(r["video"]),
+                                     r.get("motivo") or "sem legenda")
+                        for r in summary["sem"])
+                summary_var.set(detail)
+                # Gancho de teste automatizado (Wine).
+                result_path = os.environ.get(
+                    "ACHAR_LEGENDA_BATCH_RESULT")
+                if result_path:
+                    try:
+                        with open(result_path, "w",
+                                  encoding="utf-8") as f:
+                            json.dump({
+                                "folder": scan["folder"],
+                                "items": [{
+                                    "rel": i["rel"],
+                                    "has_subtitle": i["has_subtitle"],
+                                    "selected": i["selected"],
+                                } for i in items],
+                                "text": summary["text"],
+                                "baixadas": [
+                                    {"video": r["video"],
+                                     "dest": r.get("dest"),
+                                     "bytes": r.get("bytes"),
+                                     "timestamps": r.get("timestamps")}
+                                    for r in summary["baixadas"]],
+                                "sem": [
+                                    {"video": r["video"],
+                                     "motivo": r.get("motivo")}
+                                    for r in summary["sem"]],
+                            }, f, ensure_ascii=False, indent=2)
+                    except OSError:
+                        pass
+                try:
+                    import winsound
+                    winsound.PlaySound(
+                        "SystemNotification",
+                        winsound.SND_ALIAS | winsound.SND_ASYNC)
+                except Exception:
+                    pass
+                if os.environ.get(
+                        "ACHAR_LEGENDA_BATCH_AUTOCLOSE") == "1":
+                    root.after(400, root.destroy)
+                    return
+                popup = tk.Toplevel(root)
+                popup.title("Legendas da pasta")
+                popup.resizable(False, False)
+                ttk.Label(popup, text="✔ " + summary["text"],
+                          font=("Segoe UI", 11, "bold"),
+                          wraplength=420,
+                          padding=(16, 14, 16, 6)).pack(anchor="w")
+                if summary["sem"]:
+                    ttk.Label(
+                        popup,
+                        text="Ficaram sem:\n" + "\n".join(
+                            "• %s — %s"
+                            % (os.path.basename(r["video"]),
+                               r.get("motivo") or "sem legenda")
+                            for r in summary["sem"]),
+                        wraplength=420,
+                        padding=(16, 0, 16, 8)).pack(anchor="w")
+                btns = ttk.Frame(popup, padding=(16, 0, 16, 14))
+                btns.pack(fill="x")
+
+                def open_folder():
+                    try:
+                        os.startfile(scan["folder"])
+                    except Exception:
+                        webbrowser.open(
+                            "file:///" + scan["folder"].replace(
+                                "\\", "/"))
+                ttk.Button(btns, text="Abrir pasta",
+                           command=open_folder).pack(side="left")
+                ttk.Button(btns, text="Fechar",
+                           command=popup.destroy).pack(
+                               side="left", padx=8)
+                popup.transient(root)
+                popup.lift()
+                popup.focus_force()
+
+            root.after(0, finish)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    download_btn.configure(command=do_batch)
+    if os.environ.get("ACHAR_LEGENDA_AUTO_BATCH") == "1" and items:
+        root.after(700, do_batch)
+    if parent is None:
+        root.mainloop()
+    return root
 
 
 def run_gui(video=None, demo=False):
@@ -457,6 +776,15 @@ def run_gui(video=None, demo=False):
     ttk.Button(row, text="Escolher vídeo",
                command=choose_video).pack(side="left")
 
+    def choose_folder():
+        path = filedialog.askdirectory(
+            title="Escolher pasta da série/filmes")
+        if path:
+            run_folder_window(path, parent=root)
+
+    ttk.Button(row, text="Escolher pasta",
+               command=choose_folder).pack(side="left", padx=(8, 0))
+
     fields = ttk.Frame(tab_search)
     fields.pack(fill="x", pady=(10, 4))
     ttk.Label(fields, text="Título:").grid(row=0, column=0, sticky="w")
@@ -485,9 +813,13 @@ def run_gui(video=None, demo=False):
     def refresh_menu_status():
         status = core.context_menu_status(MENU_DLL)
         if status == "submenu":
-            menu_status.set("Submenu do botão direito: instalado ✔  "
-                            "(no Windows 11, pode estar em "
+            menu_status.set("Botão direito instalado ✔ vídeos e "
+                            "pastas  (no Windows 11, pode estar em "
                             "“Mostrar mais opções”)")
+        elif status == "atualizar":
+            menu_status.set("Botão direito de versão anterior — "
+                            "clique em “Instalar submenu” para "
+                            "completar com o item da pasta")
         elif status == "antigo":
             menu_status.set("Menu com o nome antigo — clique em "
                             "“Instalar submenu” para atualizar")
@@ -893,6 +1225,15 @@ def run_gui(video=None, demo=False):
         "(VLC, MPC etc.) reconhece sozinho.\n"
         "5. Se quiser ver todas as opções, clique em “Abrir "
         "Achar Legenda completo” no fim da caixinha.\n\n"
+        "Pasta da série (temporada inteira): clique com o botão "
+        "direito na pasta e escolha “Achar legenda”. Abre uma "
+        "janelinha com os vídeos da pasta e das subpastas: quem "
+        "já tem legenda vem desmarcado e quem não tem vem "
+        "marcado. Aperte “Baixar legendas” e ele baixa a melhor "
+        "legenda de cada vídeo marcado, um por um, salvando do "
+        "ladinho de cada um. No fim ele mostra o resuminho de "
+        "quantas baixou e quais ficaram sem. Também dá pelo "
+        "botão “Escolher pasta” aqui nesta janela.\n\n"
         "Abrir o AcharLegenda.exe só instala/atualiza e fecha "
         "sozinho depois de um avisinho — é assim mesmo, o submenu "
         "continua funcionando no botão direito. Esta janela completa "
@@ -946,6 +1287,7 @@ def run_gui(video=None, demo=False):
         config["menu_removed"] = True
         save_config(config)
     if not user_removed and (not core.submenu_installed(MENU_DLL)
+                             or not core.folder_menu_installed()
                              or core.old_menu_present()):
         root.after(600, lambda: install_menu(show_msg=False))
     if video:

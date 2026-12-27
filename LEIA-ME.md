@@ -1,6 +1,11 @@
 # Achar Legenda
 
-Versão atual: **v1.2.6** — busca também pela **impressão digital
+Versão atual: **v1.2.7** — **pasta da série de uma vez**:
+botão direito numa pasta → **Achar legenda** → janelinha com os
+vídeos da pasta e das subpastas (quem já tem legenda vem
+desmarcado, quem não tem vem marcado) → **Baixar legendas** baixa
+a melhor legenda de cada um, um por um, com progresso e
+resuminho no fim. Também busca pela **impressão digital
 do arquivo** (um código tirado do comecinho e do finalzinho do
 vídeo; só o código é enviado ao OpenSubtitles, nunca o vídeo),
 além de **literalmente pelo nome do arquivo** (ex.:
@@ -17,8 +22,8 @@ vídeo → passe o mouse em **Achar legenda** (com a logo do lado) →
 abre a caixinha com as legendas em português (Brasil) disponíveis →
 clique numa e ela é salva ao lado do vídeo, com o mesmo nome +
 `.srt`. No fim da caixinha, **Abrir Achar Legenda completo** abre a
-janela do app (busca manual, fontes, configurações e remover o
-submenu).
+janela do app (busca manual, botão **Escolher pasta**,
+fontes, configurações e remover o submenu).
 
 - Arquivo único: `AcharLegenda.exe` (sem .bat, sem CMD, sem
   precisar instalar Python). Dar dois cliques nele só
@@ -29,7 +34,7 @@ submenu).
   interna mantida para preservar configuração/chaves/cache das
   versões anteriores) com barrinha de progresso e instala o submenu
   só para o usuário atual, sem pedir administrador.
-- Abrir a v1.2.6 por cima das versões anteriores migra sem duplicar: sai o item
+- Abrir a v1.2.7 por cima das versões anteriores migra sem duplicar: sai o item
   “Buscar legendas”, entra “Achar legenda” com logo, mesmo CLSID,
   configuração/chaves preservadas. Se o submenu não registrar neste
   Windows, o app deixa o botão simples “Achar legenda” abrindo a
@@ -48,7 +53,8 @@ submenu).
   qualquer jeito; nesse caso o Gerenciador de Tarefas pode mostrar
   "Python" enquanto ele roda.
 - Para remover: abra a janela completa (pelo fim da caixinha) e
-  clique em **Remover submenu**. Abrir o `AcharLegenda.exe` de novo
+  clique em **Remover submenu** (sai o item dos vídeos e o da
+  pasta). Abrir o `AcharLegenda.exe` de novo
   reinstala.
 - No Windows 11, itens clássicos do menu podem ficar em
   **Mostrar mais opções**.
@@ -75,7 +81,9 @@ aba **Fontes**. Nenhuma chave vem embutida; as chaves ficam só no
 Só arquivos de legenda (`.srt/.ass/.ssa/.vtt/.sub`) são extraídos de
 pacotes ZIP; executáveis e caminhos com `..` são rejeitados. Em
 pacote de temporada, o episódio certo é escolhido. Antes de
-substituir uma legenda existente, o app pergunta.
+substituir uma legenda existente, o app pergunta — no modo
+pasta, quem já tem legenda vem desmarcado e só é substituído se
+você marcar de propósito.
 
 ## Desenvolvimento
 

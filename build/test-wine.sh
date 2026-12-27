@@ -1,8 +1,9 @@
 #!/bin/bash
-# Teste E2E no Wine, sem usar o PC do Carlos (v1.2.6 Achar Legenda):
+# Teste E2E no Wine, sem usar o PC do Carlos (v1.2.7 Achar Legenda):
 # 1) copia limpa: abrir AcharLegenda.exe sem argumentos instala o
 #    submenu, mostra o avisinho e FECHA SOZINHO (medido);
-# 2) migracao simulada da v1.2.5 (DLL antiga registrada, sem o
+# 2) migracao simulada da v1.2.6 (DLL antiga registrada, sem o
+#    item da pasta, sem o
 #    python/AcharLegenda.exe, config com chave, cache da versao
 #    antiga): abrir o novo exe atualiza, fecha sozinho e preserva
 #    config;
@@ -10,13 +11,17 @@
 #    caixinha lista na ordem nova, sem reaproveitar o cache antigo;
 # 4) harness COM Sunny Dancer invoca uma legenda: .srt baixado ao
 #    lado do video (continua funcionando apos fechar);
-# 5) caixinha de novo vem do cache v7 (rapida);
+# 5) caixinha de novo vem do cache v8 (rapida);
 # 6) janela completa (--gui pelo python/AcharLegenda.exe) abre e
 #    FICA aberta ate fechar, com o processo mostrando o nome novo;
 # 7) remover/instalar o submenu pelos modos do app;
 # 8) AcharLegenda.exe renomeado bloqueado/corrompido (erro da
 #    v1.2.2 no PC do Carlos): lancador e DLL usam a reserva
-#    pythonw.exe e o app abre/busca normalmente.
+#    pythonw.exe e o app abre/busca normalmente, inclusive a
+#    janelinha da pasta;
+# 9) pasta/temporada: item registrado na pasta, janelinha lista
+#    pasta+subpastas (quem ja tem legenda desmarcado), lote real
+#    baixa os marcados e mostra o resuminho.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WINE_DIR="$HOME/workspace/baixador-app/exe-build/wine-portable/bin"
@@ -103,7 +108,7 @@ INSTALL=$(find "$WINEPREFIX/drive_c/users" -maxdepth 5 \
     -name "BuscadorDeLegendas" -type d 2>/dev/null | head -1)
 echo "extraido em: $INSTALL"
 echo "versao: $(cat "$INSTALL/.versao" 2>/dev/null)"
-[ "$(cat "$INSTALL/.versao" 2>/dev/null)" = "1.2.6" ] || FAIL=1
+[ "$(cat "$INSTALL/.versao" 2>/dev/null)" = "1.2.7" ] || FAIL=1
 ls "$INSTALL/app" | grep -i dll || { echo "DLL NAO encontrada"; FAIL=1; }
 ls -l "$INSTALL/python/AcharLegenda.exe" || { echo "FALHA: sem python/AcharLegenda.exe"; FAIL=1; }
 python3 "$ROOT/build/make_process_exe.py" --inspect \
@@ -117,6 +122,18 @@ echo "-- registro do submenu (.mkv) --"
   "HKCU\\Software\\Classes\\CLSID\\$CLSID" /ve 2>/dev/null
 "$WINE_BIN" reg query \
   "HKCU\\Software\\Classes\\CLSID\\$CLSID\\InprocServer32" /s 2>/dev/null
+echo "-- registro do item da pasta --"
+"$WINE_BIN" reg query \
+  "HKCU\\Software\\Classes\\Directory\\shell\\AcharLegenda" /s 2>/dev/null \
+  | tee /tmp/achar-pasta-reg.txt
+grep -q -- "--pasta" /tmp/achar-pasta-reg.txt \
+  && echo "ok: item da pasta com --pasta" \
+  || { echo "FALHA: sem item da pasta"; FAIL=1; }
+"$WINE_BIN" reg query \
+  "HKCU\\Software\\Classes\\Directory\\Background\\shell\\AcharLegenda\\command" \
+  /ve 2>/dev/null | grep -q -- "--pasta" \
+  && echo "ok: item no fundo da pasta aberta" \
+  || { echo "FALHA: sem item no fundo da pasta"; FAIL=1; }
 echo "-- nome antigo (nao deve existir) --"
 if "$WINE_BIN" reg query \
   "HKCU\\Software\\Classes\\SystemFileAssociations\\.mkv\\shellex\\ContextMenuHandlers\\BuscadorDeLegendas" >/dev/null 2>&1; then
@@ -137,11 +154,11 @@ echo -n "menu-status: "
     "$WIN_INSTALL\\app\\app.py" --menu-status 2>/dev/null
 kill_wine
 
-echo "== 2) migracao simulada da v1.2.5 =="
-# Estado v1.2.5: handler atual mas DLL antiga registrada, sem o
-# executavel do processo com nome bonito, config com chave,
-# marcador de versao antigo e cache da versao antiga com item
-# falso para o exemplo do Carlos.
+echo "== 2) migracao simulada da v1.2.6 =="
+# Estado v1.2.6: handler atual mas DLL antiga registrada, SEM o
+# item da pasta (remove-menu tira), sem o executavel do processo
+# com nome bonito, config com chave, marcador de versao antigo e
+# cache da versao antiga com item falso para o exemplo do Carlos.
 "$WINE_BIN" "$WIN_INSTALL\\python\\python.exe" \
     "$WIN_INSTALL\\app\\app.py" --remove-menu >/dev/null 2>&1
 "$WINE_BIN" reg add \
@@ -149,20 +166,20 @@ echo "== 2) migracao simulada da v1.2.5 =="
   /ve /d "$CLSID" /f >/dev/null 2>&1
 "$WINE_BIN" reg add \
   "HKCU\\Software\\Classes\\CLSID\\$CLSID\\InprocServer32" \
-  /ve /d "$WIN_INSTALL\\app\\AcharLegendaMenu-1.2.5.dll" /f >/dev/null 2>&1
+  /ve /d "$WIN_INSTALL\\app\\AcharLegendaMenu-1.2.7.dll" /f >/dev/null 2>&1
 mkdir -p "$INSTALL/cache"
 OLD_CACHE=$(python3 -c '
 import sys
-key=(sys.argv[1]+"|pt-BR|cache-v6").encode()
+key=(sys.argv[1]+"|pt-BR|cache-v7").encode()
 h=0xCBF29CE484222325
 for b in key:
     h ^= b; h=(h*0x100000001B3)&0xFFFFFFFFFFFFFFFF
-print("submenu-v6-%016x.json"%h)' "$WIN_LINDA")
-printf '{"version":"1.2.5","video":"%s","status":"ok","items":[{"label":"CACHE ANTIGO FALSO","source":"X","release":"falso","download":{"kind":"url","url":"https://exemplo.com/x.srt"}}]}' "$WIN_LINDA" > "$INSTALL/cache/$OLD_CACHE"
+print("submenu-v7-%016x.json"%h)' "$WIN_LINDA")
+printf '{"version":"1.2.6","video":"%s","status":"ok","items":[{"label":"CACHE ANTIGO FALSO","source":"X","release":"falso","download":{"kind":"url","url":"https://exemplo.com/x.srt"}}]}' "$WIN_LINDA" > "$INSTALL/cache/$OLD_CACHE"
 echo "cache antigo plantado: $OLD_CACHE"
 printf '{"menu_installed": true, "opensubtitles_key": "chave-de-teste"}' \
     > "$INSTALL/app/config.json"
-printf '1.2.5' > "$INSTALL/.versao"
+printf '1.2.6' > "$INSTALL/.versao"
 rm -f "$INSTALL/python/AcharLegenda.exe"
 kill_wine
 TEMPO=$(run_exe_install_close 120) || FAIL=1
@@ -190,9 +207,14 @@ grep -q "chave-de-teste" "$INSTALL/app/config.json" || FAIL=1
     || { echo "FALHA: migracao sem AcharLegenda.exe do processo"; FAIL=1; }
 "$WINE_BIN" reg query \
   "HKCU\\Software\\Classes\\CLSID\\$CLSID\\InprocServer32" /ve 2>/dev/null \
-  | grep -q "AcharLegendaMenu-1.2.6.dll" \
-  && echo "ok: DLL registrada e a 1.2.6" \
-  || { echo "FALHA: DLL registrada nao e a 1.2.6"; FAIL=1; }
+  | grep -q "AcharLegendaMenu-1.2.7.dll" \
+  && echo "ok: DLL registrada e a 1.2.7" \
+  || { echo "FALHA: DLL registrada nao e a 1.2.7"; FAIL=1; }
+"$WINE_BIN" reg query \
+  "HKCU\\Software\\Classes\\Directory\\shell\\AcharLegenda\\command" \
+  /ve 2>/dev/null | grep -q -- "--pasta" \
+  && echo "ok: migracao completou com o item da pasta" \
+  || { echo "FALHA: migracao sem item da pasta"; FAIL=1; }
 kill_wine
 
 # Limitacao do Wine: o HKCR dele nao funde HKCU\Software\Classes
@@ -202,7 +224,7 @@ kill_wine
 "$WINE_BIN" reg add "HKLM\\Software\\Classes\\CLSID\\$CLSID" \
   /ve /d "Achar Legenda" /f >/dev/null 2>&1
 "$WINE_BIN" reg add "HKLM\\Software\\Classes\\CLSID\\$CLSID\\InprocServer32" \
-  /ve /d "$WIN_INSTALL\\app\\AcharLegendaMenu-1.2.6.dll" /f >/dev/null 2>&1
+  /ve /d "$WIN_INSTALL\\app\\AcharLegendaMenu-1.2.7.dll" /f >/dev/null 2>&1
 "$WINE_BIN" reg add "HKLM\\Software\\Classes\\CLSID\\$CLSID\\InprocServer32" \
   /v ThreadingModel /d Apartment /f >/dev/null 2>&1
 kill_wine
@@ -216,18 +238,18 @@ echo "harness Linda rc=$HARNESS_RC"
 [ $HARNESS_RC -ne 0 ] && FAIL=1
 grep -q "Linda" "$LOG" || { echo "FALHA: caixinha sem legendas da Linda"; FAIL=1; }
 if grep -q "CACHE ANTIGO FALSO" "$LOG"; then
-    echo "FALHA: reaproveitou cache antigo da v1.2.5"; FAIL=1
+    echo "FALHA: reaproveitou cache antigo da v1.2.6"; FAIL=1
 else
     echo "ok: cache antigo ignorado"
 fi
-ls "$INSTALL/cache"/submenu-v7-*.json >/dev/null 2>&1 \
-    && echo "ok: cache v7 gravado" || { echo "FALHA: sem cache v7"; FAIL=1; }
-grep -l '"version": "1.2.6"' "$INSTALL/cache"/submenu-v7-*.json >/dev/null 2>&1 \
-    || grep -l '"version":"1.2.6"' "$INSTALL/cache"/submenu-v7-*.json >/dev/null 2>&1 \
-    || { echo "FALHA: cache v7 sem versao 1.2.6"; FAIL=1; }
+ls "$INSTALL/cache"/submenu-v8-*.json >/dev/null 2>&1 \
+    && echo "ok: cache v8 gravado" || { echo "FALHA: sem cache v8"; FAIL=1; }
+grep -l '"version": "1.2.7"' "$INSTALL/cache"/submenu-v8-*.json >/dev/null 2>&1 \
+    || grep -l '"version":"1.2.7"' "$INSTALL/cache"/submenu-v8-*.json >/dev/null 2>&1 \
+    || { echo "FALHA: cache v8 sem versao 1.2.7"; FAIL=1; }
 # Linda de amostra tem 0 bytes: log simples, sem erro na cara.
 grep -h "pequeno demais para a impressão digital" \
-    "$INSTALL/cache"/submenu-v7-*.json >/dev/null 2>&1 \
+    "$INSTALL/cache"/submenu-v8-*.json >/dev/null 2>&1 \
     && echo "ok: log de arquivo pequeno demais (sem hash)" \
     || { echo "FALHA: sem log de arquivo pequeno"; FAIL=1; }
 kill_wine
@@ -250,12 +272,12 @@ kill_wine
 # Sunny com 256KiB: a consulta por impressao digital rodou de
 # verdade e o log dela esta no cache (reconheceu ou nao, sem erro
 # na cara; a chave de teste falsa pode gerar "nao consegui conferir").
-grep -h "Impressão digital:" "$INSTALL/cache"/submenu-v7-*.json \
+grep -h "Impressão digital:" "$INSTALL/cache"/submenu-v8-*.json \
     >/dev/null 2>&1 \
     && echo "ok: log da impressao digital no cache do Sunny" \
     || { echo "FALHA: sem log da impressao digital"; FAIL=1; }
 
-echo "== 5) caixinha de novo (cache v7) =="
+echo "== 5) caixinha de novo (cache v8) =="
 timeout 60 "$WINE_BIN" "$ROOT/build/menu_harness.exe" \
     "$WIN_SAMPLE" -1 >> "$LOG" 2>&1
 HARNESS_RC=$?
@@ -286,24 +308,97 @@ ffmpeg -y -loglevel error -f x11grab -video_size 1280x900 \
     -i :99+0,0 -frames:v 1 "$SHOT" && echo "screenshot: $SHOT"
 kill_wine
 
+
+echo "== 6b) pasta/temporada: janelinha + lote real =="
+PASTA_DIR="/tmp/achar-pasta-wine"
+rm -rf "$PASTA_DIR"
+mkdir -p "$PASTA_DIR/Temporada 1" "$PASTA_DIR/Temporada 2"
+for ep in "Temporada 1/Breaking.Bad.S01E01.720p.BluRay.x264-REWARD.mkv" \
+          "Temporada 1/Breaking.Bad.S01E02.720p.BluRay.x264-REWARD.mkv" \
+          "Temporada 1/Breaking.Bad.S01E03.720p.BluRay.x264-REWARD.mkv" \
+          "Temporada 2/Breaking.Bad.S02E01.720p.BluRay.x264-REWARD.mkv" \
+          "Filme.Totalmente.Inexistente.2099.1080p.WEB-DL.x264.mkv"; do
+    truncate -s 262144 "$PASTA_DIR/$ep"
+done
+printf '1\n00:00:01,000 --> 00:00:02,000\nLEGENDA QUE JA EXISTIA\n' \
+    > "$PASTA_DIR/Temporada 1/Breaking.Bad.S01E02.720p.BluRay.x264-REWARD.srt"
+WIN_PASTA="Z:${PASTA_DIR//\//\\}"
+rm -f /tmp/achar-pasta-resultado.json
+ACHAR_LEGENDA_AUTO_BATCH=1 \
+ACHAR_LEGENDA_BATCH_RESULT="Z:\\tmp\\achar-pasta-resultado.json" \
+    "$WINE_BIN" "$WIN_INSTALL\\python\\AcharLegenda.exe" \
+    "$WIN_INSTALL\\app\\app.py" --pasta "$WIN_PASTA" \
+    >/tmp/achar-wine-pasta.log 2>&1 &
+for i in $(seq 1 90); do
+    [ -f /tmp/achar-pasta-resultado.json ] && break
+    sleep 2
+done
+sleep 3
+cat /tmp/achar-pasta-resultado.json 2>/dev/null || echo "SEM RESULTADO DO LOTE"
+ffmpeg -y -loglevel error -f x11grab -video_size 1280x900 \
+    -i :99+0,0 -frames:v 1 \
+    "$HOME/workspace/your_files/AcharLegenda-v1.2.7-preview.png" \
+    && echo "screenshot pasta: AcharLegenda-v1.2.7-preview.png"
+python3 - <<'PYEOF' || FAIL=1
+import json, os
+r = json.load(open("/tmp/achar-pasta-resultado.json"))
+items = {i["rel"]: i for i in r["items"]}
+assert len(items) == 5, items
+e02 = [i for i in r["items"] if "S01E02" in i["rel"]][0]
+assert e02["has_subtitle"] and not e02["selected"], e02
+assert all(i["selected"] for i in r["items"] if not i["has_subtitle"])
+print("resumo do lote:", r["text"])
+assert len(r["baixadas"]) == 3, r
+assert len(r["sem"]) == 1 and "Inexistente" in r["sem"][0]["video"], r
+for b in r["baixadas"]:
+    assert b["timestamps"] > 100 and b["bytes"] > 10000, b
+print("ok: lote baixou 3, 1 ficou sem, E02 desmarcado")
+PYEOF
+for ep in "Temporada 1/Breaking.Bad.S01E01.720p.BluRay.x264-REWARD.srt" \
+          "Temporada 1/Breaking.Bad.S01E03.720p.BluRay.x264-REWARD.srt" \
+          "Temporada 2/Breaking.Bad.S02E01.720p.BluRay.x264-REWARD.srt"; do
+    if [ -f "$PASTA_DIR/$ep" ]; then
+        echo "SRT do lote: $ep ($(stat -c%s "$PASTA_DIR/$ep") bytes, $(grep -c -- '-->' "$PASTA_DIR/$ep") timestamps)"
+    else
+        echo "FALHA: lote sem $ep"; FAIL=1
+    fi
+done
+grep -q "JA EXISTIA" \
+  "$PASTA_DIR/Temporada 1/Breaking.Bad.S01E02.720p.BluRay.x264-REWARD.srt" \
+  && echo "ok: legenda que ja existia foi preservada" \
+  || { echo "FALHA: legenda existente foi substituida"; FAIL=1; }
+kill_wine
+
 echo "== 7) remover e instalar de novo =="
 "$WINE_BIN" "$WIN_INSTALL\\python\\python.exe" \
     "$WIN_INSTALL\\app\\app.py" --remove-menu >/dev/null 2>&1
 echo -n "menu-status apos remover: "
 "$WINE_BIN" "$WIN_INSTALL\\python\\python.exe" \
     "$WIN_INSTALL\\app\\app.py" --menu-status 2>/dev/null
+if "$WINE_BIN" reg query \
+  "HKCU\\Software\\Classes\\Directory\\shell\\AcharLegenda" \
+  >/dev/null 2>&1; then
+    echo "FALHA: item da pasta continuou apos remover"; FAIL=1
+else
+    echo "ok: item da pasta removido junto"
+fi
 echo -n "install-menu: "
 "$WINE_BIN" "$WIN_INSTALL\\python\\python.exe" \
     "$WIN_INSTALL\\app\\app.py" --install-menu 2>/dev/null
 echo -n "menu-status apos instalar: "
 "$WINE_BIN" "$WIN_INSTALL\\python\\python.exe" \
     "$WIN_INSTALL\\app\\app.py" --menu-status 2>/dev/null
+"$WINE_BIN" reg query \
+  "HKCU\\Software\\Classes\\Directory\\shell\\AcharLegenda\\command" \
+  /ve 2>/dev/null | grep -q -- "--pasta" \
+  && echo "ok: item da pasta voltou ao instalar" \
+  || { echo "FALHA: item da pasta nao voltou"; FAIL=1; }
 kill_wine
 
 echo "== 8) renomeado bloqueado: reserva pythonw abre tudo =="
 # Simula o erro do Carlos: python/AcharLegenda.exe existe mas o
 # Windows nao consegue abrir (antivirus/corrompido). Marcador de
-# versao continua 1.2.6, entao o lancador NAO reextrai: tem que
+# versao continua 1.2.7, entao o lancador NAO reextrai: tem que
 # cair para o pythonw.exe sozinho, sem mostrar o erro.
 printf 'MZ arquivo bloqueado pelo antivirus simulado' > "$INSTALL/python/AcharLegenda.exe"
 kill_wine
@@ -314,7 +409,7 @@ echo -n "menu-status apos reserva: "
     "$WIN_INSTALL\\app\\app.py" --menu-status 2>/dev/null
 # Caixinha tambem: limpa o cache do Sunny e invoca legenda; o
 # helper tem que nascer pelo pythonw.exe (DLL com reserva).
-rm -f "$INSTALL/cache"/submenu-v7-*.json "$SRT"
+rm -f "$INSTALL/cache"/submenu-v8-*.json "$SRT"
 timeout 180 "$WINE_BIN" "$ROOT/build/menu_harness.exe" \
     "$WIN_SAMPLE" 0 "$WIN_SRT" >> "$LOG" 2>&1
 HARNESS_RC=$?
@@ -325,6 +420,27 @@ if [ -f "$SRT" ]; then
     echo "SRT via reserva: OK ($(stat -c%s "$SRT") bytes, $(grep -c -- '-->' "$SRT") timestamps)"
 else
     echo "SRT via reserva: FALHOU"; FAIL=1
+fi
+kill_wine
+
+# Janelinha da pasta tambem pela reserva pythonw.exe.
+PASTA2_DIR="/tmp/achar-pasta-reserva"
+rm -rf "$PASTA2_DIR"
+mkdir -p "$PASTA2_DIR"
+cp "$SAMPLE" "$PASTA2_DIR/"
+WIN_PASTA2="Z:${PASTA2_DIR//\//\\}"
+rm -f /tmp/achar-pasta-reserva.json
+ACHAR_LEGENDA_AUTO_BATCH=1 \
+ACHAR_LEGENDA_BATCH_AUTOCLOSE=1 \
+ACHAR_LEGENDA_BATCH_RESULT="Z:\\tmp\\achar-pasta-reserva.json" \
+    timeout 180 "$WINE_BIN" "$WIN_INSTALL\\python\\pythonw.exe" \
+    "$WIN_INSTALL\\app\\app.py" --pasta "$WIN_PASTA2" \
+    >/tmp/achar-wine-pasta-reserva.log 2>&1
+cat /tmp/achar-pasta-reserva.json 2>/dev/null || echo "SEM RESULTADO (reserva)"
+if [ -f "$PASTA2_DIR/Sunny.Dancer.2026.720p.WEBRip.x264.AAC.srt" ]; then
+    echo "SRT da pasta via reserva: OK ($(stat -c%s "$PASTA2_DIR/Sunny.Dancer.2026.720p.WEBRip.x264.AAC.srt") bytes, $(grep -c -- '-->' "$PASTA2_DIR/Sunny.Dancer.2026.720p.WEBRip.x264.AAC.srt") timestamps)"
+else
+    echo "FALHA: pasta via reserva nao baixou"; FAIL=1
 fi
 kill_wine
 
