@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-VERSION = "1.2.7"
+VERSION = "1.2.8"
 APP_NAME = "Achar Legenda"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -80,10 +80,10 @@ FOLDER_MENU_KEYS = [
 ]
 OLD_SIMPLE_MENU_KEY = "BuscadorDeLegendas"
 SUBMENU_CACHE_TTL = 30 * 60  # segundos
-# v8 (v1.2.7): cache gravado por versão anterior não é
+# v9 (v1.2.8): cache gravado por versão anterior não é
 # reaproveitado (a DLL lê o arquivo direto, sem conferir a versão
 # dentro do JSON). A DLL usa o mesmo marcador no nome do arquivo.
-SUBMENU_CACHE_VERSION = "v8"
+SUBMENU_CACHE_VERSION = "v9"
 SUBMENU_MAX_ITEMS = 10
 SUBMENU_LABEL_MAX = 90
 
@@ -165,6 +165,21 @@ class SourceError(Exception):
     pass
 
 
+class SearchErrors(dict):
+    """Erros da busca, sabendo se foi falha total ou só parcial.
+
+    A caixinha usa isso para o rótulo certo: 0 resultados sem falha
+    total é "Nenhuma legenda em português encontrada"; "Não consegui
+    buscar agora" só quando TODAS as buscas falharam; e "Demorou
+    demais para buscar" quando todas estouraram o tempo.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.total_failure = False
+        self.all_timeout = False
+
+
 # ---------------------------------------------------------------- parse ----
 _RELEASE_TOKENS = [
     "2160p", "1080p", "720p", "480p", "360p", "4k", "uhd", "hdr", "dv",
@@ -198,6 +213,41 @@ _EDITION_RE = re.compile(
     r")(?![A-Za-z0-9])", re.I)
 
 
+# Temporada/episódio do jeito que os arquivos vêm escritos de verdade:
+# S01E01, S01 E01, S01.E01, S01-E01, S01_E01, 1x01,
+# "Season 1 Episode 1", "Temporada 1 Episódio 1" (com/sem acento).
+# O caso do Carlos (print de 2026-12-26) era "STREET FIGHTER - S01 E01
+# - The Adventure Begins (480p - BluRay)": com espaço, o parser antigo
+# não reconhecia, o título ia poluído e a caixinha vinha vazia.
+_EPISODE_PATTERNS = [
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:season|temporada)[.\s_-]*(\d{1,2})"
+        r"[.\s_-]*(?:episode|epis[oó]dio|ep\.?)[.\s_-]*(\d{1,3})"
+        r"(?!\d)", re.I),
+    re.compile(
+        r"(?<![A-Za-z0-9])S(\d{1,2})[.\s_-]*E(\d{1,3})(?!\d)", re.I),
+    re.compile(
+        r"(?<![A-Za-z0-9])(\d{1,2})x(\d{2,3})(?!\d)", re.I),
+]
+
+
+def _episode_match(text):
+    """Primeiro marcador de temporada/episódio do texto, ou None."""
+    best = None
+    for pattern in _EPISODE_PATTERNS:
+        match = pattern.search(text or "")
+        if match and (best is None or match.start() < best.start()):
+            best = match
+    return best
+
+
+def _episode_markers(season, episode):
+    """Formas compactas do episódio: s01e01, s1e01, 1x01."""
+    return ("s%02de%02d" % (season, episode),
+            "s%de%02d" % (season, episode),
+            "%dx%02d" % (season, episode))
+
+
 def _edition_tokens(stem, year=None, season=None, episode=None):
     """Tokens da edição na ordem do nome (1080p, BluRay, x264...).
 
@@ -206,7 +256,7 @@ def _edition_tokens(stem, year=None, season=None, episode=None):
     """
     start = 0
     if season is not None:
-        m = re.search(r"S\d{1,2}E\d{1,3}|\d{1,2}x\d{2,3}", stem, re.I)
+        m = _episode_match(stem)
         if m:
             start = m.end()
     elif year:
@@ -230,9 +280,7 @@ def parse_filename(name):
                   "", base, flags=re.I)
     work = stem
     season = episode = None
-    m = re.search(r"[.\s_\-\[]S(\d{1,2})E(\d{1,3})\b", work, re.I)
-    if not m:
-        m = re.search(r"[.\s_\-](\d{1,2})x(\d{2,3})\b", work, re.I)
+    m = _episode_match(work)
     if m:
         season, episode = int(m.group(1)), int(m.group(2))
         title_part = work[:m.start()]
@@ -262,10 +310,20 @@ def parse_filename(name):
         group = gm.group(1).strip()
     else:
         gm = re.search(r"-([A-Za-z0-9]{2,})$", stem.strip())
-        if gm and gm.group(1).lower() not in ("dl",):
+        # "-E03" no fim é o episódio (S01-E03), não grupo de release.
+        if gm and gm.group(1).lower() not in ("dl",) and \
+                not re.fullmatch(r"[Ss]?\d{1,2}[Ee]\d{1,3}|[Ee]\d{1,3}",
+                                 gm.group(1)):
             group = gm.group(1)
     if group and group.lower() not in tokens:
         tokens.append(group.lower())
+    episode_title = ""
+    if season is not None:
+        words = [w for w in _clean_title(rest).split()
+                 if any(c.isalnum() for c in w)
+                 and w.lower() not in _RELEASE_TOKENS
+                 and not re.fullmatch(r"(19|20)\d{2}", w)]
+        episode_title = " ".join(words)
     title = _clean_title(title_part)
     # Se o título ficou com token de qualidade no fim, corta.
     words = title.split()
@@ -278,7 +336,8 @@ def parse_filename(name):
                          for token in edition):
         edition.append(group)
     return {"title": title, "year": year, "season": season,
-            "episode": episode, "tokens": tokens, "group": group,
+            "episode": episode, "episode_title": episode_title,
+            "tokens": tokens, "group": group,
             "stem": stem, "edition_tokens": edition}
 
 
@@ -545,14 +604,27 @@ def score_result(result, parsed, lang, match=None):
             score += 60
         elif result.get("season") is not None:
             score -= 120
-        ep = "s%02de%02d" % (parsed["season"], parsed["episode"])
-        if ep in release.replace(" ", ""):
+        compact = release.replace(" ", "")
+        if any(marker in compact for marker in _episode_markers(
+                parsed["season"], parsed["episode"])):
             score += 40
     if parsed.get("year") and result.get("year"):
         try:
             score += 30 if int(result["year"]) == parsed["year"] else -80
         except (TypeError, ValueError):
             pass
+    episode_words = [w for w in
+                     normalize(parsed.get("episode_title")).split()
+                     if w not in _TITLE_STOPWORDS]
+    if episode_words:
+        haystack = set(normalize(
+            (result.get("release") or "") + " " +
+            (result.get("title") or "")).split())
+        common_ep = sum(1 for w in episode_words if w in haystack)
+        if common_ep == len(episode_words):
+            score += 80  # nome do episódio bate: é este episódio
+        elif common_ep:
+            score += 30
     title_words = Counter(normalize(parsed.get("title")).split())
     rel_words = Counter(release.split())
     if title_words:
@@ -639,10 +711,10 @@ def extract_subtitle(data, season=None, episode=None):
                 "O pacote baixado não tinha legenda (.srt/.ass/.vtt).")
         chosen = None
         if season is not None and episode is not None:
-            pats = [r"s%02de%02d" % (season, episode),
-                    r"s%de%02d" % (season, episode),
+            pats = [r"s%02d[.\s_-]*e%02d" % (season, episode),
+                    r"s%d[.\s_-]*e%02d" % (season, episode),
                     r"%dx%02d" % (season, episode),
-                    r"s%02d\.?e%d\b" % (season, episode)]
+                    r"s%02d[.\s_-]*e%d\b" % (season, episode)]
             for name, ext, info in candidates:
                 low = name.lower()
                 if any(re.search(p, low) for p in pats):
@@ -811,11 +883,11 @@ def _result_relevant(result, parsed, query_kind="titulo"):
             return False
         release = normalize(result.get("release") or
                             result.get("file_name")).replace(" ", "")
-        ep = "s%02de%02d" % (parsed["season"], parsed["episode"])
         if result.get("season") == parsed["season"] and \
                 result.get("episode") == parsed["episode"]:
             return True
-        if ep in release:
+        if any(marker in release for marker in _episode_markers(
+                parsed["season"], parsed["episode"])):
             return True
         if result.get("source") == "Addic7ed":
             return True  # página do episódio certo
@@ -1159,14 +1231,12 @@ def search_subtitlecat(parsed, lang, query=None):
     # pode listar dezenas de vizinhos com uma palavra em comum).
     relevant = []
     for href, label in details:
-        year_match = re.search(r"\b(19\d{2}|20[0-4]\d)\b", label)
-        ep_match = re.search(r"[.\s_\-\[]S(\d{1,2})E(\d{1,3})\b",
-                             label, re.I)
+        label_parsed = parse_filename(label)
         probe = {"source": "Subtitle Cat", "release": label,
                  "file_name": label, "title": "",
-                 "year": int(year_match.group(1)) if year_match else None,
-                 "season": int(ep_match.group(1)) if ep_match else None,
-                 "episode": int(ep_match.group(2)) if ep_match else None}
+                 "year": label_parsed.get("year"),
+                 "season": label_parsed.get("season"),
+                 "episode": label_parsed.get("episode")}
         if _result_relevant(probe, parsed, "literal"):
             relevant.append(
                 (release_match(probe, parsed)["similarity"], href, label,
@@ -1359,7 +1429,7 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
             job_id, found, error = run_one(job)
             outcomes[job_id] = (found, error)
 
-    results, errors = [], {}
+    results, errors = [], SearchErrors()
     hash_found = hash_empty = hash_error = False
     for job_id, source, kind, _query, label, _fn in jobs:
         found, error = outcomes.get(job_id, (None, "sem resposta"))
@@ -1397,6 +1467,19 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
                 log("%s (%s): busquei, mas não tem legenda em %s "
                     "nessa busca." % (source, label, lang_label))
         results.extend(relevant)
+    applicable = [job for job in jobs
+                  if outcomes.get(job[0], (None, "sem resposta"))[1]
+                  is not None
+                  or outcomes.get(job[0], (None, None))[0] is not None]
+    failed = [job for job in applicable
+              if outcomes.get(job[0], (None, "sem resposta"))[1]
+              is not None]
+    if applicable and len(failed) == len(applicable):
+        errors.total_failure = True
+        errors.all_timeout = all(
+            "demorou demais" in str(
+                outcomes.get(job[0], (None, ""))[1] or "")
+            for job in failed)
     if log and hash_status == "ok":
         if hash_found:
             log("Impressão digital: o OpenSubtitles reconheceu este "
@@ -1788,7 +1871,12 @@ def build_submenu_payload(video_path, lang, results, errors=None,
         "lang": lang,
         "created_at": now,
         "expires_at": now + SUBMENU_CACHE_TTL,
-        "status": "ok" if items else "empty",
+        "status": ("ok" if items
+                   else "timeout" if getattr(errors, "all_timeout",
+                                             False)
+                   else "error" if getattr(errors, "total_failure",
+                                           False)
+                   else "empty"),
         "items": items,
         "errors": errors or {},
         "log": log_messages or [],
@@ -2122,7 +2210,7 @@ def context_menu_status(dll_path=None):
         return "simples"
     if submenu_installed(dll_path):
         # Submenu de versão anterior, ainda sem o item da pasta:
-        # quem chama reinstala para completar (migração v1.2.7).
+        # quem chama reinstala para completar (migração v1.2.8).
         return "submenu" if folder_menu_installed() else "atualizar"
     return None
 

@@ -10,7 +10,7 @@ PAYLOAD="$BUILD/payload"
 OUT="$HOME/workspace/your_files/AcharLegenda.exe"
 
 # DLL do submenu do Explorer (versionada; ver menu/menu.c).
-DLL_NAME="AcharLegendaMenu-1.2.7.dll"
+DLL_NAME="AcharLegendaMenu-1.2.8.dll"
 # Logo embutida na DLL (recurso 1) para o item do menu + no .exe.
 cp "$ROOT/app/icon.ico" "$BUILD/icon.ico"
 (cd "$BUILD" && "$ZIG" rc ../menu/menu.rc menu.res)
@@ -55,7 +55,7 @@ python3 "$BUILD/make_process_exe.py" \
     --source "$PAYLOAD/python/pythonw.exe" \
     --icon "$BUILD/icon.ico" \
     --out "$PAYLOAD/python/AcharLegenda.exe" \
-    --version 1.2.7
+    --version 1.2.8
 echo "processo do app: AcharLegenda.exe ($(stat -c%s "$PAYLOAD/python/AcharLegenda.exe") bytes)"
 python3 - "$BUILD" "$PAYLOAD/python/AcharLegenda.exe" <<'PYEOF'
 import json, subprocess, sys
@@ -67,8 +67,8 @@ strings = version["strings"]
 assert strings["FileDescription"] == "Achar Legenda", strings
 assert strings["ProductName"] == "Achar Legenda", strings
 assert strings["OriginalFilename"] == "AcharLegenda.exe", strings
-assert strings["FileVersion"] == "1.2.7", strings
-assert version["fixed"]["file_version"] == "1.2.7.0", version
+assert strings["FileVersion"] == "1.2.8", strings
+assert version["fixed"]["file_version"] == "1.2.8.0", version
 group = next(r for r in info["resources"] if r["type"] == 14)
 assert group["icon_sizes"] == [16, 20, 24, 32, 40, 48, 64, 128, 256], group
 print("recursos do processo ok:", strings["FileDescription"],

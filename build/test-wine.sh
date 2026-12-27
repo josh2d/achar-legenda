@@ -1,17 +1,15 @@
 #!/bin/bash
-# Teste E2E no Wine, sem usar o PC do Carlos (v1.2.7 Achar Legenda):
+# Teste E2E no Wine, sem usar o PC do Carlos (v1.2.8 Achar Legenda):
 # 1) copia limpa: abrir AcharLegenda.exe sem argumentos instala o
 #    submenu, mostra o avisinho e FECHA SOZINHO (medido);
-# 2) migracao simulada da v1.2.6 (DLL antiga registrada, sem o
-#    item da pasta, sem o
-#    python/AcharLegenda.exe, config com chave, cache da versao
-#    antiga): abrir o novo exe atualiza, fecha sozinho e preserva
-#    config;
+# 2) migracao simulada da v1.2.7 (DLL 1.2.7 registrada, config
+#    com chave, cache v8 da versao antiga): abrir o novo exe
+#    atualiza, fecha sozinho e preserva config;
 # 3) harness COM com o exemplo do Carlos (Linda.Linda.Linda...):
 #    caixinha lista na ordem nova, sem reaproveitar o cache antigo;
 # 4) harness COM Sunny Dancer invoca uma legenda: .srt baixado ao
 #    lado do video (continua funcionando apos fechar);
-# 5) caixinha de novo vem do cache v8 (rapida);
+# 5) caixinha de novo vem do cache v9 (rapida);
 # 6) janela completa (--gui pelo python/AcharLegenda.exe) abre e
 #    FICA aberta ate fechar, com o processo mostrando o nome novo;
 # 7) remover/instalar o submenu pelos modos do app;
@@ -108,7 +106,7 @@ INSTALL=$(find "$WINEPREFIX/drive_c/users" -maxdepth 5 \
     -name "BuscadorDeLegendas" -type d 2>/dev/null | head -1)
 echo "extraido em: $INSTALL"
 echo "versao: $(cat "$INSTALL/.versao" 2>/dev/null)"
-[ "$(cat "$INSTALL/.versao" 2>/dev/null)" = "1.2.7" ] || FAIL=1
+[ "$(cat "$INSTALL/.versao" 2>/dev/null)" = "1.2.8" ] || FAIL=1
 ls "$INSTALL/app" | grep -i dll || { echo "DLL NAO encontrada"; FAIL=1; }
 ls -l "$INSTALL/python/AcharLegenda.exe" || { echo "FALHA: sem python/AcharLegenda.exe"; FAIL=1; }
 python3 "$ROOT/build/make_process_exe.py" --inspect \
@@ -154,11 +152,10 @@ echo -n "menu-status: "
     "$WIN_INSTALL\\app\\app.py" --menu-status 2>/dev/null
 kill_wine
 
-echo "== 2) migracao simulada da v1.2.6 =="
-# Estado v1.2.6: handler atual mas DLL antiga registrada, SEM o
-# item da pasta (remove-menu tira), sem o executavel do processo
-# com nome bonito, config com chave, marcador de versao antigo e
-# cache da versao antiga com item falso para o exemplo do Carlos.
+echo "== 2) migracao simulada da v1.2.7 =="
+# Estado v1.2.7: DLL 1.2.7 registrada, config com chave, marcador
+# de versao antigo e cache v8 com item falso para o exemplo do
+# Carlos (a v1.2.8 nao pode reaproveitar).
 "$WINE_BIN" "$WIN_INSTALL\\python\\python.exe" \
     "$WIN_INSTALL\\app\\app.py" --remove-menu >/dev/null 2>&1
 "$WINE_BIN" reg add \
@@ -170,17 +167,16 @@ echo "== 2) migracao simulada da v1.2.6 =="
 mkdir -p "$INSTALL/cache"
 OLD_CACHE=$(python3 -c '
 import sys
-key=(sys.argv[1]+"|pt-BR|cache-v7").encode()
+key=(sys.argv[1]+"|pt-BR|cache-v8").encode()
 h=0xCBF29CE484222325
 for b in key:
     h ^= b; h=(h*0x100000001B3)&0xFFFFFFFFFFFFFFFF
-print("submenu-v7-%016x.json"%h)' "$WIN_LINDA")
-printf '{"version":"1.2.6","video":"%s","status":"ok","items":[{"label":"CACHE ANTIGO FALSO","source":"X","release":"falso","download":{"kind":"url","url":"https://exemplo.com/x.srt"}}]}' "$WIN_LINDA" > "$INSTALL/cache/$OLD_CACHE"
+print("submenu-v8-%016x.json"%h)' "$WIN_LINDA")
+printf '{"version":"1.2.7","video":"%s","status":"ok","items":[{"label":"CACHE ANTIGO FALSO","source":"X","release":"falso","download":{"kind":"url","url":"https://exemplo.com/x.srt"}}]}' "$WIN_LINDA" > "$INSTALL/cache/$OLD_CACHE"
 echo "cache antigo plantado: $OLD_CACHE"
 printf '{"menu_installed": true, "opensubtitles_key": "chave-de-teste"}' \
     > "$INSTALL/app/config.json"
-printf '1.2.6' > "$INSTALL/.versao"
-rm -f "$INSTALL/python/AcharLegenda.exe"
+printf '1.2.7' > "$INSTALL/.versao"
 kill_wine
 TEMPO=$(run_exe_install_close 120) || FAIL=1
 echo "exe da migracao fechou sozinho em: ${TEMPO}s"
@@ -207,9 +203,9 @@ grep -q "chave-de-teste" "$INSTALL/app/config.json" || FAIL=1
     || { echo "FALHA: migracao sem AcharLegenda.exe do processo"; FAIL=1; }
 "$WINE_BIN" reg query \
   "HKCU\\Software\\Classes\\CLSID\\$CLSID\\InprocServer32" /ve 2>/dev/null \
-  | grep -q "AcharLegendaMenu-1.2.7.dll" \
-  && echo "ok: DLL registrada e a 1.2.7" \
-  || { echo "FALHA: DLL registrada nao e a 1.2.7"; FAIL=1; }
+  | grep -q "AcharLegendaMenu-1.2.8.dll" \
+  && echo "ok: DLL registrada e a 1.2.8" \
+  || { echo "FALHA: DLL registrada nao e a 1.2.8"; FAIL=1; }
 "$WINE_BIN" reg query \
   "HKCU\\Software\\Classes\\Directory\\shell\\AcharLegenda\\command" \
   /ve 2>/dev/null | grep -q -- "--pasta" \
@@ -224,7 +220,7 @@ kill_wine
 "$WINE_BIN" reg add "HKLM\\Software\\Classes\\CLSID\\$CLSID" \
   /ve /d "Achar Legenda" /f >/dev/null 2>&1
 "$WINE_BIN" reg add "HKLM\\Software\\Classes\\CLSID\\$CLSID\\InprocServer32" \
-  /ve /d "$WIN_INSTALL\\app\\AcharLegendaMenu-1.2.7.dll" /f >/dev/null 2>&1
+  /ve /d "$WIN_INSTALL\\app\\AcharLegendaMenu-1.2.8.dll" /f >/dev/null 2>&1
 "$WINE_BIN" reg add "HKLM\\Software\\Classes\\CLSID\\$CLSID\\InprocServer32" \
   /v ThreadingModel /d Apartment /f >/dev/null 2>&1
 kill_wine
@@ -238,20 +234,48 @@ echo "harness Linda rc=$HARNESS_RC"
 [ $HARNESS_RC -ne 0 ] && FAIL=1
 grep -q "Linda" "$LOG" || { echo "FALHA: caixinha sem legendas da Linda"; FAIL=1; }
 if grep -q "CACHE ANTIGO FALSO" "$LOG"; then
-    echo "FALHA: reaproveitou cache antigo da v1.2.6"; FAIL=1
+    echo "FALHA: reaproveitou cache antigo da v1.2.7"; FAIL=1
 else
     echo "ok: cache antigo ignorado"
 fi
-ls "$INSTALL/cache"/submenu-v8-*.json >/dev/null 2>&1 \
-    && echo "ok: cache v8 gravado" || { echo "FALHA: sem cache v8"; FAIL=1; }
-grep -l '"version": "1.2.7"' "$INSTALL/cache"/submenu-v8-*.json >/dev/null 2>&1 \
-    || grep -l '"version":"1.2.7"' "$INSTALL/cache"/submenu-v8-*.json >/dev/null 2>&1 \
-    || { echo "FALHA: cache v8 sem versao 1.2.7"; FAIL=1; }
+ls "$INSTALL/cache"/submenu-v9-*.json >/dev/null 2>&1 \
+    && echo "ok: cache v9 gravado" || { echo "FALHA: sem cache v9"; FAIL=1; }
+grep -l '"version": "1.2.8"' "$INSTALL/cache"/submenu-v9-*.json >/dev/null 2>&1 \
+    || grep -l '"version":"1.2.8"' "$INSTALL/cache"/submenu-v9-*.json >/dev/null 2>&1 \
+    || { echo "FALHA: cache v9 sem versao 1.2.8"; FAIL=1; }
 # Linda de amostra tem 0 bytes: log simples, sem erro na cara.
 grep -h "pequeno demais para a impressão digital" \
-    "$INSTALL/cache"/submenu-v8-*.json >/dev/null 2>&1 \
+    "$INSTALL/cache"/submenu-v9-*.json >/dev/null 2>&1 \
     && echo "ok: log de arquivo pequeno demais (sem hash)" \
     || { echo "FALHA: sem log de arquivo pequeno"; FAIL=1; }
+kill_wine
+
+echo "== 3b) harness COM: caso do print (STREET FIGHTER - S01 E01) =="
+SF_DIR="/tmp/achar-street-fighter"
+mkdir -p "$SF_DIR"
+SF="$SF_DIR/STREET FIGHTER - S01 E01 - The Adventure Begins (480p - BluRay).mkv"
+truncate -s 262144 "$SF"
+SF_SRT="${SF%.mkv}.srt"
+rm -f "$SF_SRT"
+WIN_SF="Z:${SF//\//\\}"
+WIN_SF_SRT="Z:${SF_SRT//\//\\}"
+timeout 180 "$WINE_BIN" "$ROOT/build/menu_harness.exe" \
+    "$WIN_SF" 0 "$WIN_SF_SRT" >> "$LOG" 2>&1
+HARNESS_RC=$?
+tail -n 25 "$LOG"
+echo "harness Street Fighter rc=$HARNESS_RC"
+[ $HARNESS_RC -ne 0 ] && FAIL=1
+grep -q "Street Fighter TAS" "$LOG" \
+    && echo "ok: caixinha achou pelo nome (TAS 1x01 no topo)" \
+    || { echo "FALHA: caixinha sem a legenda do Street Fighter"; FAIL=1; }
+if tail -n 25 "$LOG" | grep -q "Não consegui buscar agora"; then
+    echo "FALHA: caixinha mostrou 'Nao consegui buscar agora'"; FAIL=1
+fi
+if [ -f "$SF_SRT" ]; then
+    echo "SRT Street Fighter: OK ($(stat -c%s "$SF_SRT") bytes, $(grep -c -- '-->' "$SF_SRT") timestamps)"
+else
+    echo "SRT Street Fighter: FALHOU"; FAIL=1
+fi
 kill_wine
 
 echo "== 4) harness COM Sunny: logo + caixinha + invocar legenda =="
@@ -272,12 +296,12 @@ kill_wine
 # Sunny com 256KiB: a consulta por impressao digital rodou de
 # verdade e o log dela esta no cache (reconheceu ou nao, sem erro
 # na cara; a chave de teste falsa pode gerar "nao consegui conferir").
-grep -h "Impressão digital:" "$INSTALL/cache"/submenu-v8-*.json \
+grep -h "Impressão digital:" "$INSTALL/cache"/submenu-v9-*.json \
     >/dev/null 2>&1 \
     && echo "ok: log da impressao digital no cache do Sunny" \
     || { echo "FALHA: sem log da impressao digital"; FAIL=1; }
 
-echo "== 5) caixinha de novo (cache v8) =="
+echo "== 5) caixinha de novo (cache v9) =="
 timeout 60 "$WINE_BIN" "$ROOT/build/menu_harness.exe" \
     "$WIN_SAMPLE" -1 >> "$LOG" 2>&1
 HARNESS_RC=$?
@@ -337,8 +361,8 @@ sleep 3
 cat /tmp/achar-pasta-resultado.json 2>/dev/null || echo "SEM RESULTADO DO LOTE"
 ffmpeg -y -loglevel error -f x11grab -video_size 1280x900 \
     -i :99+0,0 -frames:v 1 \
-    "$HOME/workspace/your_files/AcharLegenda-v1.2.7-preview.png" \
-    && echo "screenshot pasta: AcharLegenda-v1.2.7-preview.png"
+    "/tmp/AcharLegenda-v1.2.8-pasta.png" \
+    && echo "screenshot pasta: /tmp/AcharLegenda-v1.2.8-pasta.png"
 python3 - <<'PYEOF' || FAIL=1
 import json, os
 r = json.load(open("/tmp/achar-pasta-resultado.json"))
@@ -398,7 +422,7 @@ kill_wine
 echo "== 8) renomeado bloqueado: reserva pythonw abre tudo =="
 # Simula o erro do Carlos: python/AcharLegenda.exe existe mas o
 # Windows nao consegue abrir (antivirus/corrompido). Marcador de
-# versao continua 1.2.7, entao o lancador NAO reextrai: tem que
+# versao continua 1.2.8, entao o lancador NAO reextrai: tem que
 # cair para o pythonw.exe sozinho, sem mostrar o erro.
 printf 'MZ arquivo bloqueado pelo antivirus simulado' > "$INSTALL/python/AcharLegenda.exe"
 kill_wine
@@ -409,7 +433,7 @@ echo -n "menu-status apos reserva: "
     "$WIN_INSTALL\\app\\app.py" --menu-status 2>/dev/null
 # Caixinha tambem: limpa o cache do Sunny e invoca legenda; o
 # helper tem que nascer pelo pythonw.exe (DLL com reserva).
-rm -f "$INSTALL/cache"/submenu-v8-*.json "$SRT"
+rm -f "$INSTALL/cache"/submenu-v9-*.json "$SRT"
 timeout 180 "$WINE_BIN" "$ROOT/build/menu_harness.exe" \
     "$WIN_SAMPLE" 0 "$WIN_SRT" >> "$LOG" 2>&1
 HARNESS_RC=$?

@@ -1,6 +1,11 @@
 # Achar Legenda
 
-Versão atual: **v1.2.7** — **pasta da série de uma vez**:
+Versão atual: **v1.2.8** — correção da busca por episódio:
+arquivos escritos como `S01 E01` (com espaço), `S01.E01`,
+`S01-E01`, `1x01`, `Season 1 Episode 1` ou
+`Temporada 1 Episódio 1` agora são reconhecidos; se não achar
+legenda igualzinha ao arquivo, a caixinha mostra as outras pelo
+nome/título+episódio. Também tem a **pasta da série de uma vez**:
 botão direito numa pasta → **Achar legenda** → janelinha com os
 vídeos da pasta e das subpastas (quem já tem legenda vem
 desmarcado, quem não tem vem marcado) → **Baixar legendas** baixa
@@ -34,7 +39,7 @@ fontes, configurações e remover o submenu).
   interna mantida para preservar configuração/chaves/cache das
   versões anteriores) com barrinha de progresso e instala o submenu
   só para o usuário atual, sem pedir administrador.
-- Abrir a v1.2.7 por cima das versões anteriores migra sem duplicar: sai o item
+- Abrir a v1.2.8 por cima das versões anteriores migra sem duplicar: sai o item
   “Buscar legendas”, entra “Achar legenda” com logo, mesmo CLSID,
   configuração/chaves preservadas. Se o submenu não registrar neste
   Windows, o app deixa o botão simples “Achar legenda” abrindo a

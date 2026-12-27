@@ -19,7 +19,7 @@
 
 #include "miniz.h"
 
-#define APP_VERSION L"1.2.7"
+#define APP_VERSION L"1.2.8"
 #define FOOTER_MAGIC "BUSCADOR_LEGENDAS_V1"
 #define FOOTER_SIZE 40 /* magic 20 + offset 8 + size 8 + pad 4 */
 

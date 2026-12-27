@@ -187,7 +187,7 @@ class SubmenuCacheTest(unittest.TestCase):
         c = core.submenu_cache_filename(r"C:\Filmes\Outro.mkv")
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
-        self.assertTrue(a.startswith("submenu-v8-"))
+        self.assertTrue(a.startswith("submenu-v9-"))
         self.assertTrue(a.endswith(".json"))
 
     def test_payload_ttl_e_top10(self):
@@ -253,7 +253,7 @@ class SubmenuCacheTest(unittest.TestCase):
 class SubmenuRegistryTest(unittest.TestCase):
     def test_entradas_submenu(self):
         dll = (r"C:\Users\Carlos\AppData\Local\BuscadorDeLegendas\app"
-               r"\AcharLegendaMenu-1.2.7.dll")
+               r"\AcharLegendaMenu-1.2.8.dll")
         entries = core.submenu_registry_entries(dll)
         by_key = {(k, n): v for k, n, v in entries}
         inproc = ("Software\\Classes\\CLSID\\%s\\InprocServer32"
@@ -274,14 +274,14 @@ class AcharLegendaNomeTest(unittest.TestCase):
     def test_nome_e_versao(self):
         self.assertEqual(core.APP_NAME, "Achar Legenda")
         self.assertEqual(core.MENU_LABEL, "Achar legenda")
-        self.assertEqual(core.VERSION, "1.2.7")
-        self.assertEqual(core.MENU_DLL_NAME, "AcharLegendaMenu-1.2.7.dll")
+        self.assertEqual(core.VERSION, "1.2.8")
+        self.assertEqual(core.MENU_DLL_NAME, "AcharLegendaMenu-1.2.8.dll")
         # Mesmo CLSID de antes: migracao sem duplicar item.
         self.assertEqual(core.MENU_CLSID,
                          "{7B3F2A91-4C6D-4E8A-9F21-5A8C3D6E1B47}")
 
     def test_registro_sem_nome_antigo(self):
-        dll = r"C:\App\AcharLegendaMenu-1.2.7.dll"
+        dll = r"C:\App\AcharLegendaMenu-1.2.8.dll"
         entries = core.submenu_registry_entries(dll)
         values = [v for _k, _n, v in entries]
         keys = [k for k, _n, _v in entries]
@@ -504,7 +504,7 @@ class LiteralSearchTest(unittest.TestCase):
     def test_cache_versionado_nao_reusa_v120(self):
         video = "C:\\Filmes\\" + CARLOS_EXAMPLE
         name = core.submenu_cache_filename(video)
-        self.assertTrue(name.startswith("submenu-v8-"))
+        self.assertTrue(name.startswith("submenu-v9-"))
         old_key = ("%s|pt-BR" % video).encode("utf-8")
         old_name = "submenu-%016x.json" % core._fnv1a64(old_key)
         self.assertNotEqual(name, old_name)
@@ -561,7 +561,7 @@ class ProcessExeTest(unittest.TestCase):
         import make_process_exe
         with tempfile.TemporaryDirectory() as folder:
             out = os.path.join(folder, "AcharLegenda.exe")
-            make_process_exe.make_process_exe(source, icon, out, "1.2.7")
+            make_process_exe.make_process_exe(source, icon, out, "1.2.8")
             info = make_process_exe.inspect(out)
         version = next(r for r in info["resources"] if r["type"] == 16)
         self.assertEqual(version["strings"]["FileDescription"],
@@ -570,8 +570,8 @@ class ProcessExeTest(unittest.TestCase):
                          "Achar Legenda")
         self.assertEqual(version["strings"]["OriginalFilename"],
                          "AcharLegenda.exe")
-        self.assertEqual(version["strings"]["FileVersion"], "1.2.7")
-        self.assertEqual(version["fixed"]["file_version"], "1.2.7.0")
+        self.assertEqual(version["strings"]["FileVersion"], "1.2.8")
+        self.assertEqual(version["fixed"]["file_version"], "1.2.8.0")
         self.assertIn("Python Software Foundation",
                       version["strings"]["LegalCopyright"])
         group = next(r for r in info["resources"] if r["type"] == 14)
@@ -780,7 +780,7 @@ class ImpressaoDigitalTest(unittest.TestCase):
 
 
 class PastaTemporadaTest(unittest.TestCase):
-    """v1.2.7: botão direito na pasta baixa a temporada de uma vez."""
+    """v1.2.8: botão direito na pasta baixa a temporada de uma vez."""
 
     def _make_tree(self, root):
         season1 = os.path.join(root, "Temporada 1")
@@ -943,3 +943,87 @@ class PastaTemporadaTest(unittest.TestCase):
             log=None: {"ok": True, "video": video, "dest": "x.srt"})
         self.assertEqual(summary["text"],
                          "Baixei 2 legendas, não ficou nenhum sem. ✔")
+
+
+class V128PrintDoCarlosTest(unittest.TestCase):
+    """v1.2.8: "S01 E01" com espaço (print do Carlos) + rótulos."""
+
+    PRINT = ("STREET FIGHTER - S01 E01 - The Adventure Begins "
+             "(480p - BluRay).mkv")
+
+    def test_nome_exato_do_print(self):
+        p = core.parse_filename(self.PRINT)
+        self.assertEqual(p["title"], "STREET FIGHTER")
+        self.assertEqual((p["season"], p["episode"]), (1, 1))
+        self.assertEqual(p["episode_title"], "The Adventure Begins")
+        self.assertEqual(p["edition_tokens"], ["480p", "BluRay"])
+        self.assertEqual(core.title_query(p), "STREET FIGHTER S01E01")
+        kinds = [k for k, _q, _l in core.literal_queries(p)]
+        self.assertIn("literal", kinds)
+        self.assertIn("edicao", kinds)
+
+    def test_formas_de_episodio(self):
+        casos = [
+            ("Serie S01E01.mkv", (1, 1)),
+            ("Serie S01 E01.mkv", (1, 1)),
+            ("Serie S01.E02.mkv", (1, 2)),
+            ("Serie S01-E03.mkv", (1, 3)),
+            ("Serie S01_E04.mkv", (1, 4)),
+            ("Serie 1x05.mkv", (1, 5)),
+            ("Serie Season 1 Episode 6.mkv", (1, 6)),
+            ("Série Temporada 1 Episódio 7.mkv", (1, 7)),
+            ("Serie Temporada 2 Episodio 8.mkv", (2, 8)),
+            ("Serie.Temporada.3.Episodio.9.720p.WEB-DL.mkv", (3, 9)),
+        ]
+        for name, esperado in casos:
+            p = core.parse_filename(name)
+            self.assertEqual((p["season"], p["episode"]), esperado, name)
+            self.assertNotIn("480p", p["title"], name)
+        # "-E03" é episódio, não grupo de release.
+        self.assertIsNone(core.parse_filename("Serie S01-E03.mkv")["group"])
+        # Resolução não é episódio; filme com ano continua filme.
+        p = core.parse_filename("Filme 1920x1080 2024.mkv")
+        self.assertIsNone(p["season"])
+        self.assertEqual(p["year"], 2024)
+
+    def test_cascata_mostra_pelo_nome(self):
+        # Sem igualzinha pelo arquivo: as do título+episódio aparecem,
+        # com a certa (nome do episódio batendo) no topo.
+        parsed = core.parse_filename(self.PRINT)
+        certa = {"source": "OpenSubtitles", "lang": "pt-BR",
+                 "release": "Street Fighter TAS - 1x01 - "
+                            "The Adventure Begins.srt",
+                 "title": '"Street Fighter: The Animated Series" '
+                          'The Adventure Begins',
+                 "season": 1, "episode": 1, "downloads": 533,
+                 "download": {"kind": "url", "url": "https://x/c.srt"}}
+        outra_serie = {"source": "OpenSubtitles", "lang": "pt-BR",
+                       "release": "Street Fighter Assassin's Fist "
+                                  "Episode - Beginnings.srt",
+                       "title": '"Street Fighter: Assassin\'s Fist" '
+                                'Beginnings',
+                       "season": 1, "episode": 1, "downloads": 4104,
+                       "download": {"kind": "url",
+                                    "url": "https://x/a.srt"}}
+        self.assertTrue(core._result_relevant(certa, parsed, "titulo"))
+        self.assertGreater(
+            core.score_result(certa, parsed, "pt-BR"),
+            core.score_result(outra_serie, parsed, "pt-BR"))
+
+    def test_payload_vazio_erro_total_e_timeout(self):
+        vazio = core.build_submenu_payload("v.mkv", "pt-BR", [], {})
+        self.assertEqual(vazio["status"], "empty")
+        parcial = core.SearchErrors({"Fonte X": "erro"})
+        payload = core.build_submenu_payload("v.mkv", "pt-BR", [], parcial)
+        self.assertEqual(payload["status"], "empty")
+        total = core.SearchErrors({"Fonte X": "erro"})
+        total.total_failure = True
+        payload = core.build_submenu_payload("v.mkv", "pt-BR", [], total)
+        self.assertEqual(payload["status"], "error")
+        timeout = core.SearchErrors(
+            {"Fonte X": "demorou demais para responder"})
+        timeout.total_failure = True
+        timeout.all_timeout = True
+        payload = core.build_submenu_payload(
+            "v.mkv", "pt-BR", [], timeout)
+        self.assertEqual(payload["status"], "timeout")

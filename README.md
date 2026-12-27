@@ -6,16 +6,18 @@
 Aplicativo Windows que acha **legendas em português (Brasil)** para o seu filme ou série direto pelo **botão direito** no arquivo de vídeo — sem abrir navegador, sem caçar site por site.
 
 **🌐 Site:** https://josh2d.github.io/achar-legenda/
-**⬇️ Baixar:** [última versão nas Releases](https://github.com/josh2d/achar-legenda/releases/tag/v1.2.7)
+**⬇️ Baixar:** [última versão nas Releases](https://github.com/josh2d/achar-legenda/releases/tag/v1.2.8)
 
 ## Como usar
 
-1. Baixe o `AcharLegenda.exe` nas [Releases](https://github.com/josh2d/achar-legenda/releases/tag/v1.2.7) e abra **uma vez**. Ele se instala sozinho, mostra um avisinho e fecha — é assim mesmo.
+1. Baixe o `AcharLegenda.exe` nas [Releases](https://github.com/josh2d/achar-legenda/releases/tag/v1.2.8) e abra **uma vez**. Ele se instala sozinho, mostra um avisinho e fecha — é assim mesmo.
 2. Clique com o **botão direito** no arquivo do filme/série (no Windows 11, pode estar em **"Mostrar mais opções"**).
 3. Passe o mouse em **"Achar legenda"**: abre uma caixinha com as legendas em português disponíveis — as que mais combinam com o seu arquivo vêm primeiro.
 4. Clique na legenda que quiser: ela baixa e é salva na **mesma pasta do vídeo, com o mesmo nome + `.srt`**. O player (VLC, MPC etc.) reconhece sozinho.
 
 **Pasta da série de uma vez:** clique com o botão direito numa pasta e escolha **"Achar legenda"** — abre uma janelinha com os vídeos da pasta e das subpastas (quem já tem legenda vem desmarcado, quem não tem vem marcado); aperte **"Baixar legendas"** e ele baixa a melhor legenda de cada um, um por um, com progresso e resuminho no fim.
+
+Episódios escritos como `S01 E01` (com espaço), `S01.E01`, `S01-E01`, `1x01`, `Season 1 Episode 1` ou `Temporada 1 Episódio 1` são reconhecidos; se não houver legenda igualzinha ao arquivo, a caixinha mostra as outras pelo nome/título+episódio.
 
 A busca é feita de três jeitos ao mesmo tempo: pela **impressão digital do arquivo** (um código tirado do comecinho e do finalzinho do vídeo — só o código é enviado ao OpenSubtitles, nunca o vídeo), **literalmente pelo nome do arquivo** (ex.: `Filme.2024.1080p.BluRay.x264-[YTS.GG]`) e pelo título/ano. Se o OpenSubtitles reconhecer a impressão digital, a legenda feita para o seu arquivo exato vem no topo, marcada com **"✔ igual ao seu arquivo"**, e as outras opções continuam listadas embaixo; se não reconhecer, a busca pelo nome continua como antes.
 

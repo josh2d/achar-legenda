@@ -93,13 +93,13 @@ static uint64_t fnv1a64(const unsigned char *data, size_t len) {
     return h;
 }
 
-/* Mesmo calculo do Python: FNV-1a de "<caminho>|pt-BR|cache-v8"
-   em UTF-8. O v8 (v1.2.7) faz cache
+/* Mesmo calculo do Python: FNV-1a de "<caminho>|pt-BR|cache-v9"
+   em UTF-8. O v8 (v1.2.8) faz cache
    de versao anterior nao ser reaproveitado. */
 static void compute_cache_path(MenuObj *obj) {
     wchar_t key[MAX_PATH * 2 + 16];
     _snwprintf(key, sizeof(key) / sizeof(wchar_t),
-               L"%s|pt-BR|cache-v8", obj->file);
+               L"%s|pt-BR|cache-v9", obj->file);
     int needed = WideCharToMultiByte(CP_UTF8, 0, key, -1, NULL, 0,
                                      NULL, NULL);
     char *utf8 = (char *)malloc(needed > 0 ? needed : 1);
@@ -110,7 +110,7 @@ static void compute_cache_path(MenuObj *obj) {
     }
     free(utf8);
     _snwprintf(obj->cache_path, sizeof(obj->cache_path) / sizeof(wchar_t),
-               L"%s\\cache\\submenu-v8-%016llx.json", obj->install_dir,
+               L"%s\\cache\\submenu-v9-%016llx.json", obj->install_dir,
                (unsigned long long)hash);
 }
 
@@ -120,7 +120,7 @@ static void derive_install_dir(MenuObj *obj) {
     if (!GetModuleFileNameW(g_instance, dll_path,
                             sizeof(dll_path) / sizeof(wchar_t)))
         return;
-    /* ...\BuscadorDeLegendas\app\AcharLegendaMenu-1.2.7.dll */
+    /* ...\BuscadorDeLegendas\app\AcharLegendaMenu-1.2.8.dll */
     wchar_t *slash = wcsrchr(dll_path, L'\\');
     if (slash) *slash = L'\0';              /* ...\app */
     slash = wcsrchr(dll_path, L'\\');
@@ -411,8 +411,11 @@ static void populate_submenu(MenuObj *obj) {
                     obj->id_first + CMD_OPEN_FULL,
                     L"Abrir Achar Legenda completo");
     } else if (have && wcscmp(data.status, L"empty") == 0) {
+        /* Buscou e nao achou: nao e erro. */
         add_status_and_open(
             obj, L"Nenhuma legenda em português encontrada");
+    } else if (have && wcscmp(data.status, L"timeout") == 0) {
+        add_status_and_open(obj, L"Demorou demais para buscar");
     } else if (timed_out) {
         add_status_and_open(obj, L"Demorou demais para buscar");
     } else {

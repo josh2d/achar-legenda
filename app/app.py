@@ -1,4 +1,4 @@
-"""Achar Legenda v1.2.7 — janela, pasta/temporada, submenu e download."""
+"""Achar Legenda v1.2.8 — janela, pasta/temporada, submenu e download."""
 import json
 import os
 import sys
