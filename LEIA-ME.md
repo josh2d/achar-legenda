@@ -119,6 +119,33 @@ substituir uma legenda existente, o app pergunta — no modo
 pasta, quem já tem legenda vem desmarcado e só é substituído se
 você marcar de propósito.
 
+## Créditos
+
+| O que foi usado | Crédito / licença |
+|---|---|
+| Python | © Python Software Foundation — [Python Software Foundation License](https://docs.python.org/3/license.html) |
+| Tk/Tkinter | Tcl/Tk — licença BSD-style |
+| miniz | © Rich Geldreich e contribuidores — licença MIT |
+| OpenSubtitles | Fonte de legendas (automática; API oficial com chave gratuita opcional) |
+| Addic7ed | Fonte de legendas de séries (automática) |
+| Moviesubtitles.org | Fonte de legendas de filmes (automática) |
+| Subtitle Cat | Fonte de legendas (automática) |
+| SubDL | Fonte de legendas (chave gratuita opcional) |
+| SubSource | Fonte de legendas (chave gratuita opcional) |
+| Legendei | Fonte de legendas (abre busca no site) |
+| Legendas.net | Fonte de legendas (abre busca no site) |
+| Podnapisi | Fonte de legendas (abre busca no site) |
+| TVsubtitles.net | Fonte de legendas (abre busca no site) |
+| YTS-Subs | Fonte de legendas (abre busca no site) |
+| Downsub | Fonte de legendas (abre busca no site) |
+
+As legendas pertencem a quem as criou/traduziu e aos sites que as
+hospedam; o aplicativo apenas procura e baixa a legenda escolhida,
+sem hospedar nem redistribuir legendas. Detalhes em
+[`LICENCAS.md`](LICENCAS.md).
+
+Projeto inspirado no Legendas Brasil.
+
 ## Desenvolvimento
 
 - `app/app.py` — janela (Tkinter), modo instalar-e-fechar, helper
@@ -132,8 +159,7 @@ você marcar de propósito.
   `app/icon.png`, `app/icon.ico` multirresolução e
   `AcharLegenda-logo.png`.
 - `build/build.sh` — monta o `AcharLegenda.exe` (launcher C + miniz
-  + Python embutido enxuto, reaproveitando a técnica do Eu Quero Eu
-  Posso sem alterar aquele projeto).
+  + Python embutido enxuto, num arquivo único que se instala sozinho).
 - `tests/test_core.py` — testes unitários:
   `python3 -m unittest discover -s tests -v`
 - `menu/menu.c` — extensão COM do Explorer (submenu com logo via

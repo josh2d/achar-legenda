@@ -1,6 +1,6 @@
 #!/bin/bash
 # Monta o AcharLegenda.exe (arquivo único, sem .bat/CMD/Python).
-# Reaproveita o Python embutido + zig do Eu Quero Eu Posso, sem tocar nele.
+# Usa Python embutido enxuto + zig para montar o executável único.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$HOME/workspace/baixador-app/exe-build"
