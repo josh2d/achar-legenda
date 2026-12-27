@@ -1,20 +1,82 @@
-"""Achar Legenda v1.2.8 — janela, pasta/temporada, submenu e download."""
+"""Achar Legenda v1.3.7 — janela, pasta/temporada, submenu e download.
+
+Windows: submenu no Explorer. Linux: mesmo núcleo e mesma janela,
+com botão direito via Nautilus (Scripts), Dolphin (service menus)
+e Thunar (ações personalizadas) — sem caixinha dentro do
+gerenciador: clicar abre a janela já buscando.
+"""
 import json
 import os
+import subprocess
 import sys
 import threading
 import webbrowser
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+IS_WINDOWS = sys.platform.startswith("win")
+IS_LINUX = sys.platform.startswith("linux")
+
+# No executável único do Linux (PyInstaller), os arquivos do app
+# (ícone etc.) ficam na pasta temporária _MEIPASS.
+APP_DIR = getattr(sys, "_MEIPASS", None) or os.path.dirname(
+    os.path.abspath(__file__))
+sys.path.insert(0, APP_DIR)
 import legendas_core as core
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTALL_DIR = os.path.dirname(APP_DIR)
-CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 ICON_ICO = os.path.join(APP_DIR, "icon.ico")
 ICON_PNG = os.path.join(APP_DIR, "icon.png")
 MENU_DLL = os.path.join(APP_DIR, core.MENU_DLL_NAME)
-CACHE_DIR = os.path.join(INSTALL_DIR, "cache")
+if IS_LINUX:
+    # Pastas do usuário no padrão XDG: config/chaves separadas do
+    # cache, nada dentro da pasta do programa.
+    _config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+        os.path.expanduser("~"), ".config")
+    _cache_home = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".cache")
+    CONFIG_PATH = os.path.join(_config_home, "achar-legenda",
+                               "config.json")
+    CACHE_DIR = os.path.join(_cache_home, "achar-legenda")
+else:
+    CONFIG_PATH = os.path.join(APP_DIR, "config.json")
+    CACHE_DIR = os.path.join(INSTALL_DIR, "cache")
+
+
+def open_folder_path(folder):
+    """Abre a pasta no gerenciador de arquivos do sistema."""
+    try:
+        if IS_WINDOWS:
+            os.startfile(folder)
+            return
+        subprocess.Popen(["xdg-open", folder],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        return
+    except Exception:
+        pass
+    import urllib.parse
+    webbrowser.open("file://" + urllib.parse.quote(folder))
+
+
+def set_window_icon(root):
+    try:
+        if IS_WINDOWS and os.path.isfile(ICON_ICO):
+            root.iconbitmap(ICON_ICO)
+        elif os.path.isfile(ICON_PNG):
+            import tkinter as tk
+            root._icon_img = tk.PhotoImage(file=ICON_PNG)
+            root.iconphoto(True, root._icon_img)
+    except Exception:
+        pass
+
+
+def popup_close_action(from_full_window=False):
+    """Destino do botão Fechar do pop-up de conclusão.
+
+    Da janela completa, Fechar encerra o aplicativo inteiro (pedido
+    do Carlos). Dos caminhos avulsos (caixinha, extrair, pasta
+    aberta sozinha), fecha só o pop-up/janelinha daquele caminho.
+    """
+    return "app" if from_full_window else "popup"
 
 
 def load_config():
@@ -27,6 +89,7 @@ def load_config():
 
 def save_config(cfg):
     try:
+        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
     except OSError:
@@ -34,11 +97,9 @@ def save_config(cfg):
 
 
 def process_exe_path():
-    # Se estamos rodando pela reserva (pythonw.exe), é porque o
-    # Windows/antivírus bloqueou o AcharLegenda.exe renomeado;
-    # o item simples do menu deve apontar para quem funciona.
-    if os.path.basename(sys.executable).lower() == core.FALLBACK_EXE_NAME:
-        return sys.executable
+    # Sempre o pythonw.exe original do Python embutido (sem remendo:
+    # a cópia renomeada das versões antigas virou gatilho de
+    # antivírus e foi removida na v1.3.0).
     candidate = core.process_exe_path(INSTALL_DIR)
     if os.path.isfile(candidate):
         return candidate
@@ -52,6 +113,13 @@ def install_menu_with_fallback():
     se nem o item simples der, levanta a exceção dele.
     """
     cfg = load_config()
+    # Atualizar/instalar apaga os caches da caixinha: resultado
+    # (ou erro) da versão anterior nunca fica preso no submenu.
+    # Config e chaves não são tocadas.
+    core.clear_submenu_cache(CACHE_DIR)
+    # Atualizar também tira da pasta os executáveis que as versões
+    # antigas deixavam (interpretador remendado etc.).
+    core.cleanup_legacy_files(INSTALL_DIR)
     try:
         core.install_submenu(MENU_DLL, process_exe_path(),
                              os.path.join(APP_DIR, "app.py"), ICON_ICO)
@@ -84,6 +152,273 @@ def remove_menu_everything():
     save_config(cfg)
 
 
+# --------------------------------------------------------- Linux -----
+# Não existe um botão direito único no Linux. Cada gerenciador tem
+# o seu jeito, e instalamos nos três principais, só na pasta do
+# usuário (sem sudo):
+# - Nautilus (GNOME/Ubuntu): scripts em
+#   ~/.local/share/nautilus/scripts/ (botão direito → Scripts).
+# - Dolphin (KDE): service menus .desktop em
+#   ~/.local/share/kio/servicemenus/ (o de extrair só aparece em
+#   MKV, pelo MimeType).
+# - Thunar (XFCE): ações personalizadas em
+#   ~/.config/Thunar/uca.xml (extrair só *.mkv, pelo padrão).
+# Sem caixinha dentro do gerenciador: clicar abre a janela do app
+# já buscando (ou a janelinha de faixas/pasta).
+
+def _linux_home():
+    return os.path.expanduser("~")
+
+
+def _linux_data_home():
+    return os.environ.get("XDG_DATA_HOME") or os.path.join(
+        _linux_home(), ".local", "share")
+
+
+def _linux_config_home():
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+        _linux_home(), ".config")
+
+
+def linux_self_command():
+    """Comando que os menus chamam: o executável único, ou
+    python3 + app.py na versão em pasta."""
+    override = os.environ.get("ACHAR_LEGENDA_LINUX_CMD")
+    if override:
+        import shlex
+        return shlex.split(override)
+    if getattr(sys, "frozen", False):
+        return [os.path.abspath(sys.executable)]
+    return [sys.executable,
+            os.path.join(APP_DIR, "app.py")]
+
+
+def _desktop_exec(command, args):
+    """Exec= de .desktop: aspas nos pedaços com espaço."""
+    parts = []
+    for part in list(command) + list(args):
+        if part == "%f":
+            parts.append("%f")
+        elif any(c in part for c in ' \t"\'\\$`'):
+            parts.append('"%s"' % part.replace("\\", "\\\\")
+                         .replace('"', '\\"').replace("$", "\\$")
+                         .replace("`", "\\`"))
+        else:
+            parts.append(part)
+    return " ".join(parts)
+
+
+def _nautilus_script(command, extra_args):
+    # O Nautilus passa os caminhos completos na variável de
+    # ambiente (um por linha) e os nomes como argumentos. Script
+    # em Python pra caminho com espaço/acento não quebrar.
+    return (
+        "#!/usr/bin/env python3\n"
+        "# Achar Legenda — botão direito no Nautilus (Scripts).\n"
+        "import os, subprocess, sys\n"
+        "command = %r\n"
+        "extra = %r\n"
+        "paths = [p for p in os.environ.get(\n"
+        "    'NAUTILUS_SCRIPT_SELECTED_FILE_PATHS', '').splitlines()\n"
+        "    if p.strip()]\n"
+        "if not paths:\n"
+        "    paths = [os.path.join(os.getcwd(), a) for a in sys.argv[1:]]\n"
+        "if paths:\n"
+        "    subprocess.Popen(command + extra + [paths[0]],\n"
+        "                     stdout=subprocess.DEVNULL,\n"
+        "                     stderr=subprocess.DEVNULL,\n"
+        "                     start_new_session=True)\n"
+        % (list(command), list(extra_args)))
+
+
+_THUNAR_IDS = ("achar-legenda", "achar-legenda-extrair")
+
+
+def _thunar_uca_path():
+    return os.path.join(_linux_config_home(), "Thunar", "uca.xml")
+
+
+def _thunar_install(command):
+    import xml.etree.ElementTree as ET
+    path = _thunar_uca_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        tree = ET.parse(path)
+        root = tree.getroot()
+    except Exception:
+        root = ET.Element("actions")
+        tree = ET.ElementTree(root)
+    for action in list(root.findall("action")):
+        uid = action.findtext("unique-id")
+        if uid in _THUNAR_IDS:
+            root.remove(action)
+    videos = ";".join("*" + ext for ext in core.VIDEO_EXTS) + ";"
+    specs = [
+        ("achar-legenda", "Achar legenda",
+         "Achar legenda em português deste vídeo/pasta",
+         _desktop_exec(command, ["%f"]), "achar-legenda",
+         videos, ("video-files", "directories")),
+        ("achar-legenda-extrair", "Extrair legenda embutida",
+         "Tirar uma legenda de dentro do MKV",
+         _desktop_exec(command, ["--extrair", "%f"]),
+         "achar-legenda", "*.mkv;", ("video-files",)),
+    ]
+    for uid, name, desc, cmd, icon, patterns, kinds in specs:
+        action = ET.SubElement(root, "action")
+        for tag, text in (("icon", icon), ("name", name),
+                          ("submenu", ""), ("unique-id", uid),
+                          ("command", cmd), ("description", desc),
+                          ("patterns", patterns)):
+            el = ET.SubElement(action, tag)
+            el.text = text
+        for kind in kinds:
+            ET.SubElement(action, kind)
+    tree.write(path, encoding="UTF-8", xml_declaration=True)
+
+
+def _thunar_remove():
+    import xml.etree.ElementTree as ET
+    path = _thunar_uca_path()
+    if not os.path.isfile(path):
+        return
+    try:
+        tree = ET.parse(path)
+        root = tree.getroot()
+    except Exception:
+        return
+    changed = False
+    for action in list(root.findall("action")):
+        if action.findtext("unique-id") in _THUNAR_IDS:
+            root.remove(action)
+            changed = True
+    if changed:
+        tree.write(path, encoding="UTF-8", xml_declaration=True)
+
+
+def linux_integration_paths():
+    data = _linux_data_home()
+    return {
+        "nautilus": [
+            os.path.join(data, "nautilus", "scripts",
+                         "Achar legenda"),
+            os.path.join(data, "nautilus", "scripts",
+                         "Extrair legenda embutida"),
+        ],
+        "dolphin": [
+            os.path.join(data, "kio", "servicemenus",
+                         "achar-legenda.desktop"),
+            os.path.join(data, "kio", "servicemenus",
+                         "achar-legenda-extrair.desktop"),
+        ],
+        "thunar": [_thunar_uca_path()],
+        "desktop": [
+            os.path.join(data, "applications",
+                         "achar-legenda.desktop")],
+        "icon": [
+            os.path.join(data, "icons", "hicolor", "256x256",
+                         "apps", "achar-legenda.png")],
+    }
+
+
+def linux_menu_status():
+    paths = linux_integration_paths()
+    if all(os.path.isfile(p) for p in paths["nautilus"]) and \
+            all(os.path.isfile(p) for p in paths["dolphin"]):
+        return "instalado"
+    if any(os.path.isfile(p) for group in paths.values()
+           for p in group):
+        return "parcial"
+    return None
+
+
+def install_linux_menus(command=None):
+    """Instala botão direito (Nautilus/Dolphin/Thunar), atalho no
+    menu de aplicativos e ícone. Só na pasta do usuário."""
+    import shutil
+    command = command or linux_self_command()
+    paths = linux_integration_paths()
+    # Ícone no tema do usuário (os .desktop chamam pelo nome).
+    if os.path.isfile(ICON_PNG):
+        os.makedirs(os.path.dirname(paths["icon"][0]), exist_ok=True)
+        shutil.copyfile(ICON_PNG, paths["icon"][0])
+    # Nautilus: dois scripts executáveis.
+    for path, extra in ((paths["nautilus"][0], []),
+                        (paths["nautilus"][1], ["--extrair"])):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(_nautilus_script(command, extra))
+        os.chmod(path, 0o755)
+    # Dolphin: service menus. O de extrair tem MimeType só de
+    # MKV, então nem aparece nos outros arquivos.
+    dolphin_specs = [
+        (paths["dolphin"][0], "video/*;inode/directory;", "achar",
+         "Achar legenda", _desktop_exec(command, ["%f"])),
+        (paths["dolphin"][1], "video/x-matroska;", "extrair",
+         "Extrair legenda embutida",
+         _desktop_exec(command, ["--extrair", "%f"])),
+    ]
+    for path, mimes, action_id, label, exec_line in dolphin_specs:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(
+                "[Desktop Entry]\n"
+                "Type=Service\n"
+                "X-KDE-ServiceTypes=KonqPopupMenu/Plugin\n"
+                "MimeType=%s\n"
+                "Actions=%s;\n"
+                "Icon=achar-legenda\n"
+                "\n"
+                "[Desktop Action %s]\n"
+                "Name=%s\n"
+                "Icon=achar-legenda\n"
+                "Exec=%s\n"
+                % (mimes, action_id, action_id, label, exec_line))
+    # Thunar: ações personalizadas (preserva as outras).
+    _thunar_install(command)
+    # Atalho no menu de aplicativos.
+    os.makedirs(os.path.dirname(paths["desktop"][0]), exist_ok=True)
+    with open(paths["desktop"][0], "w", encoding="utf-8") as f:
+        f.write(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Achar Legenda\n"
+            "GenericName=Legendas em português\n"
+            "Comment=Acha legendas em português e salva ao lado "
+            "do vídeo\n"
+            "Exec=%s\n"
+            "Icon=achar-legenda\n"
+            "Terminal=false\n"
+            "Categories=AudioVideo;Utility;\n"
+            "MimeType=video/x-matroska;video/mp4;video/x-msvideo;"
+            "video/quicktime;video/x-ms-wmv;video/mpeg;video/webm;\n"
+            "StartupWMClass=Achar Legenda\n"
+            % _desktop_exec(command, ["%f"]))
+    cfg = load_config()
+    cfg["menu_installed"] = True
+    cfg["menu_removed"] = False
+    cfg["menu_mode"] = "linux"
+    cfg["menu_version"] = core.VERSION
+    save_config(cfg)
+    return "linux"
+
+
+def remove_linux_menus():
+    paths = linux_integration_paths()
+    for group in ("nautilus", "dolphin", "desktop", "icon"):
+        for path in paths[group]:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    _thunar_remove()
+    cfg = load_config()
+    cfg["menu_installed"] = False
+    cfg["menu_removed"] = True
+    cfg["menu_mode"] = None
+    cfg["menu_version"] = core.VERSION
+    save_config(cfg)
+
+
 def _notice_window(title, heading, body, auto_close_ms=None,
                    error_text=None):
     """Avisinho com a logo. Com auto_close_ms, fecha sozinho.
@@ -96,11 +431,7 @@ def _notice_window(title, heading, body, auto_close_ms=None,
     root = tk.Tk()
     root.title(title)
     root.resizable(False, False)
-    try:
-        if os.path.isfile(ICON_ICO):
-            root.iconbitmap(ICON_ICO)
-    except Exception:
-        pass
+    set_window_icon(root)
     frame = ttk.Frame(root, padding=(18, 16, 18, 16))
     frame.pack(fill="both", expand=True)
     logo = None
@@ -177,14 +508,19 @@ def run_install_and_close():
         body = ("Pronto! Clique com o botão direito num filme ou "
                 "série e passe o mouse em “Achar legenda”.\n"
                 "Numa pasta de série, o botão direito baixa as "
-                "legendas da temporada de uma vez.\n"
+                "legendas da temporada de uma vez. Num arquivo "
+                "MKV, logo abaixo fica “Extrair legenda "
+                "embutida”: passe o mouse e escolha qual legenda "
+                "de dentro do vídeo quer tirar.\n"
                 "Esta janelinha fecha sozinha — o Achar Legenda "
                 "continua funcionando no menu.")
     else:
         body = ("Pronto! Clique com o botão direito num filme ou "
                 "série e clique em “Achar legenda”.\n"
                 "Numa pasta de série, o botão direito baixa as "
-                "legendas da temporada de uma vez.\n"
+                "legendas da temporada de uma vez. Num arquivo "
+                "MKV, “Extrair legenda embutida” tira a legenda "
+                "em português de dentro do vídeo.\n"
                 "Esta janelinha fecha sozinha — o Achar Legenda "
                 "continua funcionando no menu.")
     _notice_window("Achar Legenda", "✔ Achar Legenda instalado!", body,
@@ -202,6 +538,20 @@ def run_submenu_search(video, lang="pt-BR"):
         "from_cache": from_cache,
         "elapsed_s": round(elapsed, 2),
         "cache": core.submenu_cache_path(CACHE_DIR, video, lang),
+    }, ensure_ascii=False))
+    return 0
+
+
+def run_embedded_tracks(video):
+    """Helper escondido da caixinha de faixas: lê e grava o cache."""
+    payload, from_cache, elapsed = core.embedded_tracks_search(
+        video, cache_dir=CACHE_DIR)
+    print(json.dumps({
+        "status": payload.get("status"),
+        "items": len(payload.get("items") or []),
+        "from_cache": from_cache,
+        "elapsed_s": round(elapsed, 2),
+        "cache": core.embedded_cache_path(CACHE_DIR, video),
     }, ensure_ascii=False))
     return 0
 
@@ -229,11 +579,7 @@ def run_download_cached(cache_path, index):
     root = tk.Tk()
     root.withdraw()
     root.title("Achar Legenda")
-    try:
-        if os.path.isfile(ICON_ICO):
-            root.iconbitmap(ICON_ICO)
-    except Exception:
-        pass
+    set_window_icon(root)
     dest_srt = os.path.splitext(video)[0] + ".srt"
     if os.path.exists(dest_srt) and not messagebox.askyesno(
             "Já existe uma legenda",
@@ -316,11 +662,7 @@ def run_download_cached(cache_path, index):
         btns.pack(fill="x")
 
         def open_folder():
-            folder = os.path.dirname(os.path.abspath(dest))
-            try:
-                os.startfile(folder)
-            except Exception:
-                webbrowser.open("file:///" + folder.replace("\\", "/"))
+            open_folder_path(os.path.dirname(os.path.abspath(dest)))
         ttk.Button(btns, text="Abrir pasta",
                    command=open_folder).pack(side="left")
         ttk.Button(btns, text="Fechar",
@@ -342,8 +684,355 @@ def run_download_cached(cache_path, index):
     return 0
 
 
+def run_extract(video, parent=None, on_log=None, track_number=None,
+                close_app=None):
+    """Extrai uma legenda embutida do MKV (botão direito no .mkv).
+
+    Com track_number, extrai exatamente a faixa que o Carlos
+    escolheu na caixinha (qualquer idioma). Sem, a melhor faixa
+    em português (botão da janela completa / item simples).
+    Salva o .srt ao lado do vídeo com o mesmo nome e mostra o
+    pop-up de conclusão com som + "Abrir pasta". Sem legenda
+    (ou só de imagem), avisa simples e oferece buscar na
+    internet.
+    """
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    standalone = parent is None
+    root = tk.Tk() if standalone else tk.Toplevel(parent)
+    if standalone:
+        root.withdraw()
+    root.title("Achar Legenda")
+    set_window_icon(root)
+
+    def log(message):
+        if on_log:
+            on_log(message)
+
+    def write_result(payload):
+        # Gancho de teste automatizado (Wine).
+        result_path = os.environ.get("ACHAR_LEGENDA_EXTRACT_RESULT")
+        if result_path:
+            try:
+                with open(result_path, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, ensure_ascii=False)
+            except OSError:
+                pass
+
+    def close():
+        root.destroy()
+
+    def open_full():
+        close()
+        if standalone:
+            run_gui(video)
+        elif on_log:
+            on_log("Abrindo a busca na internet para %s."
+                   % os.path.basename(video or ""))
+
+    def show_message(title, heading, body, offer_search=False):
+        try:
+            import winsound
+            winsound.PlaySound("SystemHand" if offer_search
+                               else "SystemNotification",
+                               winsound.SND_ALIAS | winsound.SND_ASYNC)
+        except Exception:
+            pass
+        popup = tk.Toplevel(root)
+        popup.title(title)
+        popup.resizable(False, False)
+        ttk.Label(popup, text=heading, font=("Segoe UI", 11, "bold"),
+                  wraplength=420,
+                  padding=(16, 14, 16, 6)).pack(anchor="w")
+        ttk.Label(popup, text=body, wraplength=420,
+                  padding=(16, 0, 16, 10)).pack(anchor="w")
+        btns = ttk.Frame(popup, padding=(16, 0, 16, 14))
+        btns.pack(fill="x")
+        if offer_search:
+            ttk.Button(btns, text="Buscar na internet",
+                       command=open_full).pack(side="left")
+        ttk.Button(btns, text="Fechar", command=close).pack(
+            side="left", padx=8 if offer_search else 0)
+        popup.protocol("WM_DELETE_WINDOW", close)
+        popup.lift()
+        popup.focus_force()
+        if os.environ.get("ACHAR_LEGENDA_EXTRACT_AUTOCLOSE") == "1":
+            root.after(600, close)
+
+    def show_done(dest, cues):
+        try:
+            import winsound
+            winsound.PlaySound("SystemNotification",
+                               winsound.SND_ALIAS | winsound.SND_ASYNC)
+        except Exception:
+            pass
+        popup = tk.Toplevel(root)
+        popup.title("Legenda pronta!")
+        popup.resizable(False, False)
+        ttk.Label(popup, text="✔ Legenda extraída e salva:",
+                  font=("Segoe UI", 11, "bold"),
+                  padding=(16, 14, 16, 4)).pack(anchor="w")
+        ttk.Label(popup, text=os.path.basename(dest),
+                  padding=(16, 0, 16, 4)).pack(anchor="w")
+        ttk.Label(popup,
+                  text="Tirei %d falas de dentro do MKV, na mesma "
+                       "pasta do vídeo e com o mesmo nome — o "
+                       "player reconhece sozinho." % cues,
+                  wraplength=420,
+                  padding=(16, 0, 16, 10)).pack(anchor="w")
+        btns = ttk.Frame(popup, padding=(16, 0, 16, 14))
+        btns.pack(fill="x")
+
+        def finish_popup():
+            # Extraindo a partir da janela completa, Fechar encerra
+            # o aplicativo; pelo botão direito, só este pop-up.
+            if popup_close_action(close_app is not None) == "app":
+                close_app()
+            else:
+                close()
+
+        def open_folder():
+            open_folder_path(os.path.dirname(os.path.abspath(dest)))
+            finish_popup()
+        ttk.Button(btns, text="Abrir pasta",
+                   command=open_folder).pack(side="left")
+        ttk.Button(btns, text="Fechar", command=finish_popup).pack(
+            side="left", padx=8)
+        popup.protocol("WM_DELETE_WINDOW", finish_popup)
+        popup.lift()
+        popup.focus_force()
+        if os.environ.get("ACHAR_LEGENDA_EXTRACT_AUTOCLOSE") == "1":
+            root.after(600, finish_popup)
+
+    waiting = tk.Toplevel(root)
+    waiting.title("Achar Legenda")
+    waiting.resizable(False, False)
+    ttk.Label(waiting, text="Extraindo a legenda escolhida "
+                            "de dentro do MKV…"
+                            if track_number is not None else
+                            "Extraindo a legenda em português "
+                            "de dentro do MKV…",
+              font=("Segoe UI", 11), padding=(16, 14, 16, 14)).pack()
+    waiting.lift()
+
+    outcome = {}
+
+    def worker():
+        try:
+            outcome["result"] = core.extract_embedded_subtitle(
+                video, track_number=track_number)
+        except Exception as e:
+            outcome["error"] = str(e)
+
+    def finish():
+        waiting.destroy()
+        if outcome.get("error"):
+            write_result({"status": "erro",
+                          "error": outcome["error"]})
+            log("Extrair legenda embutida: %s" % outcome["error"])
+            show_message("Não consegui extrair",
+                         "Não consegui extrair a legenda deste MKV.",
+                         outcome["error"], offer_search=True)
+            return
+        result = outcome.get("result") or {}
+        status = result.get("status")
+        if status == "sem-legenda":
+            write_result({"status": status})
+            show_message(
+                "Sem legenda embutida",
+                "Este MKV não tem legenda embutida.",
+                "Quer que eu busque a legenda em português na "
+                "internet?", offer_search=True)
+            return
+        if status == "sem-pt":
+            write_result({"status": status})
+            show_message(
+                "Sem legenda em português",
+                "Este MKV não tem legenda em português embutida.",
+                "Ele tem legenda em outro idioma, mas eu não "
+                "extraio sem você pedir. Quer buscar a em "
+                "português na internet?", offer_search=True)
+            return
+        if status == "imagem":
+            write_result({"status": status})
+            show_message(
+                "Legenda de imagem",
+                "Essa legenda deste MKV é de imagem "
+                "(PGS/VobSub)." if track_number is not None else
+                "A legenda em português deste MKV é de imagem "
+                "(PGS/VobSub).",
+                "Legenda de imagem não dá para transformar em "
+                "arquivo de texto (.srt) sem ler as imagens uma "
+                "a uma. Quer buscar a legenda em português na "
+                "internet?", offer_search=True)
+            return
+        dest = os.path.splitext(video)[0] + ".srt"
+        if os.path.exists(dest) and not messagebox.askyesno(
+                "Já existe uma legenda",
+                "Já existe:\n%s\n\nQuer substituir pela legenda "
+                "extraída do MKV?" % os.path.basename(dest),
+                parent=root):
+            write_result({"status": "cancelado"})
+            close()
+            return
+        try:
+            with open(dest, "wb") as f:
+                f.write(result["text"].encode("utf-8"))
+        except OSError as e:
+            write_result({"status": "erro", "error": str(e)})
+            show_message("Não consegui salvar",
+                         "Não consegui salvar a legenda extraída.",
+                         str(e), offer_search=False)
+            return
+        write_result({"status": "ok", "dest": dest,
+                      "cues": result.get("cues"),
+                      "bytes": len(result["text"].encode("utf-8")),
+                      "track": {k: result["track"].get(k) for k in
+                                ("number", "codec", "language",
+                                 "language_bcp47", "name")}})
+        log("Legenda extraída do MKV: %s (%d falas)."
+            % (os.path.basename(dest), result.get("cues") or 0))
+        show_done(dest, result.get("cues") or 0)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+
+    def poll():
+        if thread.is_alive():
+            root.after(200, poll)
+        else:
+            finish()
+    root.after(200, poll)
+    if standalone:
+        root.mainloop()
+    return root
+
+
+def run_extract_chooser(video):
+    """Linux: janelinha com as legendas de dentro do MKV.
+
+    No Windows essa escolha mora na caixinha do Explorer; no
+    Linux o clique em "Extrair legenda embutida" abre esta
+    janelinha: português primeiro, imagem marcada e desabilitada,
+    clicar numa faixa extrai aquela. Sem legenda embutida (ou
+    arquivo que não é MKV), avisa com educação e oferece buscar
+    na internet.
+    """
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    root.title("Extrair legenda embutida")
+    root.resizable(False, False)
+    set_window_icon(root)
+    frame = ttk.Frame(root, padding=(18, 16, 18, 16))
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="Legendas de dentro do vídeo",
+              font=("Segoe UI", 13, "bold"),
+              foreground="#0b5563").pack(anchor="w")
+    ttk.Label(frame, text=os.path.basename(video or ""),
+              font=("Segoe UI", 10), foreground="#44565c",
+              wraplength=460).pack(anchor="w", pady=(2, 10))
+
+    def close_and_search():
+        root.destroy()
+        run_gui(video)
+
+    def message(heading, body):
+        ttk.Label(frame, text=heading,
+                  font=("Segoe UI", 11, "bold"),
+                  wraplength=460).pack(anchor="w")
+        ttk.Label(frame, text=body, font=("Segoe UI", 10),
+                  wraplength=460).pack(anchor="w", pady=(4, 12))
+        btns = ttk.Frame(frame)
+        btns.pack(anchor="w")
+        ttk.Button(btns, text="Buscar na internet",
+                   command=close_and_search).pack(side="left")
+        ttk.Button(btns, text="Fechar",
+                   command=root.destroy).pack(side="left", padx=8)
+
+    if not (video or "").lower().endswith(".mkv"):
+        message("Isso só funciona em MKV",
+                "Extrair legenda embutida é só para arquivo .mkv. "
+                "Para este vídeo, posso buscar a legenda em "
+                "português na internet.")
+        root.mainloop()
+        return 0
+    try:
+        items = core.embedded_track_items(video)
+    except Exception as e:
+        message("Não consegui ler este MKV", str(e))
+        root.mainloop()
+        return 0
+    if not items:
+        message("Sem legenda embutida",
+                "Este MKV não tem legenda embutida. Quer que eu "
+                "busque a legenda em português na internet?")
+        root.mainloop()
+        return 0
+    ttk.Label(frame, text="Clique na legenda que você quer "
+                          "extrair:",
+              font=("Segoe UI", 10)).pack(anchor="w", pady=(0, 6))
+
+    def choose(item):
+        track = item.get("track")
+        root.destroy()
+        run_extract(video, track_number=track)
+
+    for item in items:
+        label = item.get("label") or "Legenda"
+        if item.get("image"):
+            label += " (imagem, não dá para extrair como texto)"
+        btn = ttk.Button(
+            frame, text=label,
+            state="normal" if item.get("extractable")
+            else "disabled",
+            command=lambda it=item: choose(it))
+        btn.pack(fill="x", pady=2)
+    btns = ttk.Frame(frame, padding=(0, 12, 0, 0))
+    btns.pack(fill="x")
+    ttk.Button(btns, text="Buscar na internet",
+               command=close_and_search).pack(side="left")
+    ttk.Button(btns, text="Fechar",
+               command=root.destroy).pack(side="left", padx=8)
+    root.update_idletasks()
+    width, height = root.winfo_reqwidth(), root.winfo_reqheight()
+    x = (root.winfo_screenwidth() - width) // 2
+    y = (root.winfo_screenheight() - height) // 2
+    root.geometry("+%d+%d" % (x, y))
+    root.lift()
+    root.focus_force()
+    # Gancho de teste automatizado: clica sozinho na primeira
+    # faixa extraível (ou na de número pedido).
+    auto = os.environ.get("ACHAR_LEGENDA_EXTRACT_AUTO_TRACK")
+    if auto:
+        for item in items:
+            if item.get("extractable") and (
+                    auto == "primeira"
+                    or str(item.get("track")) == auto):
+                root.after(400, lambda it=item: choose(it))
+                break
+    root.mainloop()
+    return 0
+
+
 def main():
     args = [a for a in sys.argv[1:]]
+    if IS_LINUX:
+        if "--install-linux" in args:
+            install_linux_menus()
+            print("Botão direito instalado (Nautilus, Dolphin e "
+                  "Thunar) + atalho no menu de aplicativos.")
+            return 0
+        if "--remove-linux" in args:
+            remove_linux_menus()
+            print("Botão direito e atalho removidos. Suas "
+                  "configurações e chaves ficaram guardadas.")
+            return 0
+        if "--linux-status" in args:
+            print(linux_menu_status() or "nenhum")
+            return 0
     if "--install-menu" in args:
         print(install_menu_with_fallback())
         return 0
@@ -362,6 +1051,10 @@ def main():
             if li + 1 < len(args):
                 lang = args[li + 1]
         return run_submenu_search(video, lang)
+    if "--faixas-embutidas" in args:
+        idx = args.index("--faixas-embutidas")
+        video = args[idx + 1] if idx + 1 < len(args) else ""
+        return run_embedded_tracks(video)
     if "--download-cached" in args:
         idx = args.index("--download-cached")
         cache_path = args[idx + 1] if idx + 1 < len(args) else ""
@@ -372,16 +1065,31 @@ def main():
         return run_download_cached(cache_path, index)
     mode, video = core.launch_mode(args)
     if mode == "install-close":
+        if IS_LINUX:
+            # No Linux, abrir o app abre a janela (o botão
+            # direito é instalado pelo instalador, ou sozinho na
+            # primeira abertura da janela).
+            run_gui(None)
+            return 0
         return run_install_and_close()
     if mode == "pasta":
         run_folder_window(video)
+        return 0
+    if mode == "extrair":
+        if IS_LINUX:
+            return run_extract_chooser(video)
+        run_extract(video)
+        return 0
+    if mode == "extrair-faixa":
+        path, track = video
+        run_extract(path, track_number=track)
         return 0
     demo = "--demo" in args
     run_gui(video, demo=demo)
     return 0
 
 
-def run_folder_window(folder, parent=None):
+def run_folder_window(folder, parent=None, close_app=None):
     """Janelinha da pasta/temporada: marca os vídeos e baixa de uma vez.
 
     Quem já tem legenda vem desmarcado; quem não tem vem marcado.
@@ -402,11 +1110,7 @@ def run_folder_window(folder, parent=None):
     root.title("Achar Legenda — pasta")
     root.geometry("860x620")
     root.minsize(680, 440)
-    try:
-        if os.path.isfile(ICON_ICO):
-            root.iconbitmap(ICON_ICO)
-    except Exception:
-        pass
+    set_window_icon(root)
     style = ttk.Style(root)
     try:
         style.theme_use("clam")
@@ -536,7 +1240,7 @@ def run_folder_window(folder, parent=None):
             title="Escolher pasta da série/filmes")
         if path:
             root.destroy()
-            run_folder_window(path, parent=parent)
+            run_folder_window(path, parent=parent, close_app=close_app)
 
     ttk.Button(actions, text="Marcar só sem legenda",
                command=mark_only_missing).pack(side="left", padx=(10, 0))
@@ -664,18 +1368,24 @@ def run_folder_window(folder, parent=None):
                 btns = ttk.Frame(popup, padding=(16, 0, 16, 14))
                 btns.pack(fill="x")
 
+                def finish_popup():
+                    # Pasta aberta da janela completa: Fechar encerra
+                    # o aplicativo. Pasta aberta sozinha pelo botão
+                    # direito: fecha só o pop-up e a janelinha fica.
+                    if popup_close_action(close_app is not None) == "app":
+                        close_app()
+                    else:
+                        popup.destroy()
+
                 def open_folder():
-                    try:
-                        os.startfile(scan["folder"])
-                    except Exception:
-                        webbrowser.open(
-                            "file:///" + scan["folder"].replace(
-                                "\\", "/"))
+                    open_folder_path(scan["folder"])
+                    finish_popup()
                 ttk.Button(btns, text="Abrir pasta",
                            command=open_folder).pack(side="left")
                 ttk.Button(btns, text="Fechar",
-                           command=popup.destroy).pack(
+                           command=finish_popup).pack(
                                side="left", padx=8)
+                popup.protocol("WM_DELETE_WINDOW", finish_popup)
                 popup.transient(root)
                 popup.lift()
                 popup.focus_force()
@@ -701,11 +1411,7 @@ def run_gui(video=None, demo=False):
     root.title("Achar Legenda")
     root.geometry("980x760")
     root.minsize(820, 560)
-    try:
-        if os.path.isfile(ICON_ICO):
-            root.iconbitmap(ICON_ICO)
-    except Exception:
-        pass
+    set_window_icon(root)
 
     style = ttk.Style(root)
     try:
@@ -721,7 +1427,8 @@ def run_gui(video=None, demo=False):
     style.configure("Treeview", font=("Segoe UI", 10), rowheight=26)
     style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
 
-    state = {"results": [], "video": video, "busy": False}
+    state = {"results": [], "video": video, "busy": False,
+             "downloading": False}
 
     header = ttk.Frame(root, padding=(16, 12, 16, 4))
     header.pack(fill="x")
@@ -780,7 +1487,7 @@ def run_gui(video=None, demo=False):
         path = filedialog.askdirectory(
             title="Escolher pasta da série/filmes")
         if path:
-            run_folder_window(path, parent=root)
+            run_folder_window(path, parent=root, close_app=root.destroy)
 
     ttk.Button(row, text="Escolher pasta",
                command=choose_folder).pack(side="left", padx=(8, 0))
@@ -811,6 +1518,19 @@ def run_gui(video=None, demo=False):
     menu_status = tk.StringVar()
 
     def refresh_menu_status():
+        if IS_LINUX:
+            status = linux_menu_status()
+            if status == "instalado":
+                menu_status.set("Botão direito instalado ✔ "
+                                "Nautilus (Scripts), Dolphin e "
+                                "Thunar")
+            elif status == "parcial":
+                menu_status.set("Botão direito instalado em parte "
+                                "— clique em “Instalar botão "
+                                "direito” para completar")
+            else:
+                menu_status.set("Botão direito: não instalado")
+            return
         status = core.context_menu_status(MENU_DLL)
         if status == "submenu":
             menu_status.set("Botão direito instalado ✔ vídeos e "
@@ -830,6 +1550,33 @@ def run_gui(video=None, demo=False):
             menu_status.set("Submenu do botão direito: não instalado")
 
     def install_menu(show_msg=True):
+        if IS_LINUX:
+            try:
+                install_linux_menus()
+                config.update(load_config())
+                refresh_menu_status()
+                log("Botão direito instalado: Nautilus (Scripts), "
+                    "Dolphin e Thunar.")
+                if show_msg:
+                    messagebox.showinfo(
+                        "Pronto!",
+                        "Agora clique com o botão direito num "
+                        "filme ou série e escolha “Achar "
+                        "legenda” (no Nautilus, fica em "
+                        "“Scripts”).\n\n"
+                        "Abre esta janela já buscando, com "
+                        "português primeiro e inglês no fim. "
+                        "Numa pasta de série, baixa a temporada "
+                        "de uma vez. Num MKV, “Extrair legenda "
+                        "embutida” abre a listinha das legendas "
+                        "de dentro do vídeo.")
+            except Exception as e:
+                log("Não consegui instalar o botão direito: %s" % e)
+                if show_msg:
+                    messagebox.showerror(
+                        "Ops", "Não consegui instalar o botão "
+                        "direito.\n%s" % e)
+            return
         try:
             mode = install_menu_with_fallback()
             config.update(load_config())
@@ -866,33 +1613,48 @@ def run_gui(video=None, demo=False):
 
     def remove_menu():
         try:
-            remove_menu_everything()
+            if IS_LINUX:
+                remove_linux_menus()
+            else:
+                remove_menu_everything()
             config.update(load_config())
             refresh_menu_status()
-            log("Submenu removido do menu do botão direito.")
+            log("Botão direito removido do menu.")
         except Exception as e:
             log("Não consegui remover: %s" % e)
 
-    ttk.Button(menu_row, text="Instalar submenu no botão direito",
+    ttk.Button(menu_row,
+               text="Instalar botão direito" if IS_LINUX else
+               "Instalar submenu no botão direito",
                command=install_menu).pack(side="left")
-    ttk.Button(menu_row, text="Remover submenu",
+    ttk.Button(menu_row,
+               text="Remover botão direito" if IS_LINUX else
+               "Remover submenu",
                command=remove_menu).pack(side="left", padx=8)
     ttk.Label(menu_row, textvariable=menu_status,
               style="Sub.TLabel").pack(side="left", padx=6)
     refresh_menu_status()
 
-    columns = ("fonte", "idioma", "release", "downloads", "match")
+    columns = ("fonte", "idioma", "release", "avaliacao",
+               "downloads", "match")
     tree = ttk.Treeview(tab_search, columns=columns, show="headings",
                         selectmode="browse")
     for col, text, width in [("fonte", "Fonte", 150),
                              ("idioma", "Idioma", 130),
                              ("release", "Legenda / versão (release)", 430),
+                             ("avaliacao", "Avaliação", 90),
                              ("downloads", "Downloads", 100),
                              ("match", "Combina", 80)]:
         tree.heading(col, text=text)
         tree.column(col, width=width, anchor="w" if col == "release"
                     else "center")
     tree.pack(fill="both", expand=True, pady=(8, 6))
+    # Separador visual entre PT-BR (primeiro) e inglês (no fim).
+    tree.tag_configure("separador-ingles",
+                       background="#dceef2",
+                       font=("Segoe UI", 10, "bold"),
+                       foreground="#0b5563")
+    tree.tag_configure("ingles", foreground="#5a6a70")
 
     actions = ttk.Frame(tab_search)
     actions.pack(fill="x")
@@ -902,6 +1664,29 @@ def run_gui(video=None, demo=False):
     download_btn = ttk.Button(actions, text="↓ Baixar legenda escolhida",
                               style="Accent.TButton")
     download_btn.pack(side="left", padx=10)
+    extract_btn = ttk.Button(actions,
+                             text="Extrair legenda embutida (MKV)",
+                             state="disabled")
+    extract_btn.pack(side="left")
+
+    def refresh_extract_btn(*_args):
+        is_mkv = (video_var.get() or "").lower().endswith(".mkv")
+        extract_btn.configure(
+            state="normal" if is_mkv and not state["busy"]
+            else "disabled")
+
+    def do_extract():
+        path = video_var.get().strip()
+        if not path.lower().endswith(".mkv"):
+            messagebox.showinfo(
+                "Só MKV",
+                "Extrair legenda embutida é só para arquivo MKV.")
+            return
+        run_extract(path, parent=root, on_log=log,
+                    close_app=root.destroy)
+
+    extract_btn.configure(command=do_extract)
+    video_var.trace_add("write", refresh_extract_btn)
     ttk.Label(actions, textvariable=status_var,
               style="Sub.TLabel").pack(side="left", padx=6)
 
@@ -909,7 +1694,15 @@ def run_gui(video=None, demo=False):
                       state="disabled", wrap="word")
     log_box.pack(fill="x", pady=(8, 0))
 
+    last_log = {"message": None}
+
     def log(message):
+        # Não repete a mesma linha duas vezes seguidas no registro
+        # (print do Carlos: o mesmo erro de download duplicado).
+        if message == last_log["message"]:
+            return
+        last_log["message"] = message
+
         def _write():
             log_box.configure(state="normal")
             log_box.insert("end", message + "\n")
@@ -955,7 +1748,7 @@ def run_gui(video=None, demo=False):
             root.after(300, do_search)
 
     def do_search():
-        if state["busy"]:
+        if state["busy"] or state["downloading"]:
             return
         parsed = current_parsed()
         if not parsed["title"]:
@@ -965,6 +1758,7 @@ def run_gui(video=None, demo=False):
             return
         state["busy"] = True
         search_btn.configure(state="disabled")
+        refresh_extract_btn()
         status_var.set("Procurando legendas…")
         for item in tree.get_children():
             tree.delete(item)
@@ -972,7 +1766,7 @@ def run_gui(video=None, demo=False):
 
         def worker():
             try:
-                results, errors = core.search_all(
+                results, errors = core.search_full_window(
                     parsed, lang, config,
                     video_path=video_var.get() or None, log=log,
                     parallel=True, overall_timeout=25)
@@ -984,8 +1778,24 @@ def run_gui(video=None, demo=False):
                 state["busy"] = False
                 state["results"] = results
                 search_btn.configure(state="normal")
+                refresh_extract_btn()
                 labels = {c: i["label"] for c, i in core.LANGUAGES.items()}
+                pt_count = sum(1 for r in results
+                               if r.get("lang") == "pt-BR")
+                en_count = sum(1 for r in results
+                               if r.get("lang") == "en")
+                separator_done = False
                 for idx, r in enumerate(results):
+                    if (lang == "pt-BR" and en_count
+                            and r.get("lang") == "en"
+                            and not separator_done):
+                        tree.insert(
+                            "", "end", iid="separador-ingles",
+                            values=("— Em inglês —", "English",
+                                    "legendas em inglês, depois das "
+                                    "em português", "", "", ""),
+                            tags=("separador-ingles",))
+                        separator_done = True
                     if r.get("hash_match") or r.get("exact_match"):
                         stars = "✔★★★"
                         release_label = ("✔ igual ao seu arquivo — "
@@ -1002,11 +1812,25 @@ def run_gui(video=None, demo=False):
                     tree.insert("", "end", iid=str(idx), values=(
                         r["source"], labels.get(r["lang"], r["lang"]),
                         release_label,
+                        core.rating_label(r) or "—",
                         r.get("downloads") if r.get("downloads") is not None
-                        else "—", stars))
+                        else "—", stars),
+                        tags=("ingles",) if r.get("lang") == "en"
+                        else ())
                 if results:
                     tree.selection_set("0")
-                    if results[0].get("hash_match"):
+                    if lang == "pt-BR" and en_count:
+                        status_var.set(
+                            "%d em português e %d em inglês (no fim "
+                            "da lista). As em português vêm primeiro."
+                            % (pt_count, en_count))
+                    elif lang == "pt-BR" and not pt_count:
+                        status_var.set(
+                            "Nenhuma em português; %d em inglês no "
+                            "fim da lista." % en_count)
+                    if lang == "pt-BR" and en_count:
+                        pass  # status já mostra PT + inglês
+                    elif results[0].get("hash_match"):
                         status_var.set(
                             "%d legenda(s). A primeira foi reconhecida "
                             "pela impressão digital do seu arquivo ✔"
@@ -1020,6 +1844,30 @@ def run_gui(video=None, demo=False):
                             "%d legenda(s) encontrada(s). A primeira "
                             "é a que mais combina com seu arquivo."
                             % len(results))
+                    # Gancho de teste automatizado (Wine): grava as
+                    # linhas da lista (PT, separador, inglês).
+                    gui_result = os.environ.get(
+                        "ACHAR_LEGENDA_GUI_RESULT")
+                    if gui_result:
+                        try:
+                            rows = []
+                            for iid in tree.get_children():
+                                rows.append({
+                                    "iid": iid,
+                                    "values": list(
+                                        tree.item(iid, "values")),
+                                    "tags": list(tree.item(iid, "tags")),
+                                })
+                            with open(gui_result, "w",
+                                      encoding="utf-8") as f:
+                                json.dump(
+                                    {"status": status_var.get(),
+                                     "rows": rows,
+                                     "langs": [r.get("lang")
+                                               for r in results]},
+                                    f, ensure_ascii=False)
+                        except Exception:
+                            pass
                     # Gancho de teste automatizado (Wine): baixa a 1ª.
                     if os.environ.get("ACHAR_LEGENDA_AUTO_DOWNLOAD") == "1" \
                             or os.environ.get(
@@ -1034,10 +1882,18 @@ def run_gui(video=None, demo=False):
         threading.Thread(target=worker, daemon=True).start()
 
     def do_download():
+        if state["busy"] or state["downloading"]:
+            return
         selection = tree.selection()
         if not selection:
             messagebox.showinfo("Escolha uma legenda",
                                 "Clique numa legenda da lista primeiro.")
+            return
+        if selection[0] == "separador-ingles":
+            messagebox.showinfo(
+                "Legendas em inglês",
+                "As legendas em inglês ficam depois das em "
+                "português. Clique numa legenda da lista.")
             return
         result = state["results"][int(selection[0])]
         video = video_var.get().strip()
@@ -1052,8 +1908,10 @@ def run_gui(video=None, demo=False):
         if result.get("season") is None:
             result["season"] = parsed.get("season")
             result["episode"] = parsed.get("episode")
+        state["downloading"] = True
         status_var.set("Baixando legenda…")
         download_btn.configure(state="disabled")
+        search_btn.configure(state="disabled")
 
         def worker():
             try:
@@ -1079,24 +1937,31 @@ def run_gui(video=None, demo=False):
                     root.after(0, ask)
                     done_event.wait()
                     if not answer.get("yes"):
-                        root.after(0, lambda: (
-                            status_var.set("Download cancelado."),
-                            download_btn.configure(state="normal")))
+                        def _cancelled():
+                            state["downloading"] = False
+                            status_var.set("Download cancelado.")
+                            download_btn.configure(state="normal")
+                            search_btn.configure(state="normal")
+                        root.after(0, _cancelled)
                         return
                 with open(dest, "wb") as f:
                     f.write(text.encode("utf-8"))
                 log("Legenda salva: %s" % dest)
                 root.after(0, lambda: finish_download(dest))
             except Exception as e:
-                log("Não consegui baixar essa legenda: %s. "
-                    "Tente outra legenda da lista." % e)
-                root.after(0, lambda: (
+                log("Não consegui baixar essa legenda: %s." % e)
+                def _failed():
+                    state["downloading"] = False
                     status_var.set("Não consegui baixar essa legenda. "
-                                   "Tente outra da lista."),
-                    download_btn.configure(state="normal")))
+                                   "Veja o registro abaixo.")
+                    download_btn.configure(state="normal")
+                    search_btn.configure(state="normal")
+                root.after(0, _failed)
 
         def finish_download(dest):
+            state["downloading"] = False
             download_btn.configure(state="normal")
+            search_btn.configure(state="normal")
             status_var.set("Legenda salva ao lado do vídeo ✔")
             try:
                 import winsound
@@ -1119,18 +1984,38 @@ def run_gui(video=None, demo=False):
             btns = ttk.Frame(popup, padding=(16, 0, 16, 14))
             btns.pack(fill="x")
 
+            def finish_popup():
+                # Pedido do Carlos: baixando pela janela completa,
+                # Fechar no pop-up fecha o aplicativo inteiro.
+                # O download já terminou e a busca fica bloqueada
+                # durante ele, então nada é interrompido.
+                if popup_close_action(True) == "app":
+                    root.destroy()
+                else:
+                    popup.destroy()
+
             def open_folder():
-                folder = os.path.dirname(os.path.abspath(dest))
-                try:
-                    os.startfile(folder)
-                except Exception:
-                    webbrowser.open("file:///" + folder.replace("\\", "/"))
+                open_folder_path(os.path.dirname(os.path.abspath(dest)))
+                finish_popup()
             ttk.Button(btns, text="Abrir pasta",
                        command=open_folder).pack(side="left")
-            ttk.Button(btns, text="Fechar",
-                       command=popup.destroy).pack(side="left", padx=8)
+            close_btn = ttk.Button(btns, text="Fechar",
+                                   command=finish_popup)
+            close_btn.pack(side="left", padx=8)
+            popup.protocol("WM_DELETE_WINDOW", finish_popup)
             popup.transient(root)
             popup.grab_set()
+            popup.lift()
+            popup.focus_force()
+            # Gancho de teste automatizado (Wine): clica no Fechar
+            # de verdade, para provar que o aplicativo encerra.
+            if os.environ.get("ACHAR_LEGENDA_POPUP_FECHAR") == "1":
+                try:
+                    delay = int(os.environ.get(
+                        "ACHAR_LEGENDA_POPUP_FECHAR_MS", "1200"))
+                except ValueError:
+                    delay = 1200
+                root.after(max(100, delay), close_btn.invoke)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1224,7 +2109,23 @@ def run_gui(video=None, demo=False):
         "mesma pasta do vídeo, com o mesmo nome + .srt. O player "
         "(VLC, MPC etc.) reconhece sozinho.\n"
         "5. Se quiser ver todas as opções, clique em “Abrir "
-        "Achar Legenda completo” no fim da caixinha.\n\n"
+        "Achar Legenda completo” no fim da caixinha. Na janela "
+        "completa, buscando em Português (Brasil), as legendas "
+        "em inglês também aparecem — sempre no fim da lista, "
+        "depois de todas as em português. Na caixinha e na "
+        "pasta da série, continua só português.\n\n"
+        "Legenda embutida no MKV: clique com o botão direito "
+        "num arquivo .mkv e passe o mouse em “Extrair legenda "
+        "embutida”, logo abaixo do “Achar legenda”. Abre uma "
+        "caixinha com as legendas de dentro do vídeo (português "
+        "primeiro) e você clica na que quiser extrair: ela sai "
+        "como .srt do ladinho, com o mesmo nome. Legenda de "
+        "imagem (tipo PGS) aparece marcada, mas não dá para "
+        "transformar em texto. Se o MKV não tiver legenda "
+        "embutida, a caixinha avisa e oferece buscar na "
+        "internet. Também dá pelo botão “Extrair legenda "
+        "embutida (MKV)” aqui nesta janela, com um MKV "
+        "escolhido — esse tira a melhor em português.\n\n"
         "Pasta da série (temporada inteira): clique com o botão "
         "direito na pasta e escolha “Achar legenda”. Abre uma "
         "janelinha com os vídeos da pasta e das subpastas: quem "
@@ -1288,6 +2189,7 @@ def run_gui(video=None, demo=False):
         save_config(config)
     if not user_removed and (not core.submenu_installed(MENU_DLL)
                              or not core.folder_menu_installed()
+                             or core.extract_menu_installed()
                              or core.old_menu_present()):
         root.after(600, lambda: install_menu(show_msg=False))
     if video:

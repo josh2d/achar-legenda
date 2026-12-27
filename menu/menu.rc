@@ -1,8 +1,8 @@
 1 ICON "../app/icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,2,8,0
-PRODUCTVERSION 1,2,8,0
+FILEVERSION 1,3,1,0
+PRODUCTVERSION 1,3,1,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,11 +15,13 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "josh2d"
             VALUE "FileDescription", "Achar Legenda"
-            VALUE "FileVersion", "1.2.8"
+            VALUE "FileVersion", "1.3.7"
             VALUE "InternalName", "AcharLegenda"
-            VALUE "OriginalFilename", "AcharLegendaMenu-1.2.8.dll"
+            VALUE "LegalCopyright", "Copyright (c) 2026 josh2d. Gratuito e sem fins lucrativos - proibido vender ou cobrar."
+            VALUE "OriginalFilename", "AcharLegendaMenu-1.3.7.dll"
             VALUE "ProductName", "Achar Legenda"
-            VALUE "ProductVersion", "1.2.8"
+            VALUE "ProductVersion", "1.3.7"
+            VALUE "Comments", "Submenu do Achar Legenda no Explorer. Codigo-fonte: https://github.com/josh2d/achar-legenda"
         END
     END
     BLOCK "VarFileInfo"

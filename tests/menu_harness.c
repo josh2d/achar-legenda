@@ -6,6 +6,8 @@
  * uma legenda e espera o .srt aparecer ao lado do video.
  *
  * Uso: menu_harness.exe "<video>" [indice-invocar|-1] [srt-esperado]
+ * Indice >= 100 invoca a faixa embutida (indice-100) da caixinha
+ * "Extrair legenda embutida" (so .mkv, logo abaixo do item 0).
  */
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
@@ -240,9 +242,58 @@ int wmain(int argc, wchar_t **argv) {
            hr, (unsigned long long)elapsed);
     print_menu(top.hSubMenu, "caixinha (depois de abrir)");
 
+    /* Segundo item: num .mkv tem que ser "Extrair legenda
+       embutida" logo abaixo, tambem com setinha; noutro formato,
+       nao pode existir. */
+    const wchar_t *dot = wcsrchr(video, L'.');
+    BOOL is_mkv = dot && _wcsicmp(dot, L".mkv") == 0;
+    int top_count = GetMenuItemCount(menu);
+    printf("itens no menu principal: %d (mkv=%d)\n", top_count,
+           (int)is_mkv);
+    HMENU extract_submenu = NULL;
+    if (is_mkv) {
+        MENUITEMINFOW second;
+        wchar_t second_text[256] = {0};
+        memset(&second, 0, sizeof(second));
+        second.cbSize = sizeof(second);
+        second.fMask = MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP;
+        second.dwTypeData = second_text;
+        second.cch = sizeof(second_text) / sizeof(wchar_t);
+        if (top_count != 2 ||
+            !GetMenuItemInfoW(menu, 1, TRUE, &second) ||
+            !second.hSubMenu ||
+            wcscmp(second_text, L"Extrair legenda embutida") != 0) {
+            printf("ERRO: 'Extrair legenda embutida' nao esta logo "
+                   "abaixo do 'Achar legenda' com setinha\n");
+            return 1;
+        }
+        if (!second.hbmpItem) {
+            printf("ERRO: item extrair sem logo\n");
+            return 1;
+        }
+        printf("ok: 'Achar legenda' e logo abaixo 'Extrair legenda "
+               "embutida', os dois com setinha e logo\n");
+        extract_submenu = second.hSubMenu;
+        print_menu(extract_submenu, "caixinha faixas (antes de abrir)");
+        ULONGLONG track_started = GetTickCount64();
+        hr = IContextMenu3_HandleMenuMsg2(
+            menu_obj, WM_INITMENUPOPUP, (WPARAM)extract_submenu,
+            MAKELPARAM(1, FALSE), &result);
+        printf("HandleMenuMsg2(faixas): 0x%08lx em %llu ms\n", hr,
+               (unsigned long long)(GetTickCount64() - track_started));
+        print_menu(extract_submenu, "caixinha faixas (depois de abrir)");
+    } else if (top_count != 1) {
+        printf("ERRO: item extrair apareceu fora do .mkv\n");
+        return 1;
+    } else {
+        printf("ok: sem item extrair fora do .mkv\n");
+    }
+
     int rc = 0;
     if (invoke_index >= 0) {
-        UINT offset = 1 + (UINT)invoke_index; /* CMD_SUB_FIRST + indice */
+        UINT offset = invoke_index >= 100
+            ? 14 + (UINT)(invoke_index - 100) /* CMD_TRACK_FIRST */
+            : 1 + (UINT)invoke_index;        /* CMD_SUB_FIRST */
         CMINVOKECOMMANDINFOEX info;
         memset(&info, 0, sizeof(info));
         info.cbSize = sizeof(info);
@@ -265,7 +316,7 @@ int wmain(int argc, wchar_t **argv) {
                 WIN32_FILE_ATTRIBUTE_DATA attr;
                 GetFileAttributesExW(expected_srt, GetFileExInfoStandard,
                                      &attr);
-                printf("SRT baixado: \"%ls\" (%lu bytes)\n", expected_srt,
+                printf("SRT pronto: \"%ls\" (%lu bytes)\n", expected_srt,
                        (unsigned long)attr.nFileSizeLow);
             } else {
                 printf("ERRO: SRT nao apareceu: \"%ls\"\n", expected_srt);

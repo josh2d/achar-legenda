@@ -4,11 +4,19 @@
  * Extensao COM classica (IShellExtInit + IContextMenu3), registrada
  * so no usuario atual (HKCU). NENHUMA rede acontece dentro desta DLL:
  * ao montar o menu ela dispara, escondido, o helper do proprio app
- * (AcharLegenda.exe + app.py --submenu-search), que busca e grava
+ * (pythonw.exe + app.py --submenu-search), que busca e grava
  * um cache JSON em %LOCALAPPDATA%\BuscadorDeLegendas\cache\. Ao abrir
  * a caixinha (WM_INITMENUPOPUP), a DLL espera o cache com teto claro,
  * le os rotulos e popula o submenu. Clicar numa legenda dispara o
  * app em modo --download-cached (download fora do Explorer).
+ *
+ * Num .mkv, a MESMA extensao adiciona logo abaixo o item "Extrair
+ * legenda embutida", tambem com setinha: outro helper escondido
+ * (--faixas-embutidas) le so os cabecalhos do MKV, grava o cache
+ * das faixas e a caixinha lista as legendas embutidas (portugues
+ * primeiro) para o Carlos escolher qual extrair (--extrair-faixa).
+ * Os dois itens saem daqui para ficarem juntinhos no menu; o item
+ * estatico antigo (v1.3.2) caia longe e e removido na instalacao.
  */
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
@@ -31,9 +39,18 @@ static const CLSID CLSID_BuscadorLegendasMenu = {
 #define CMD_SUB_MAX 10
 #define CMD_OPEN_FULL 11
 #define CMD_STATUS 12
-#define CMD_COUNT 20
-#define CACHE_TTL_SECONDS 1800
-#define WAIT_TIMEOUT_MS 19000
+#define CMD_EXTRACT_TOP 13
+#define CMD_TRACK_FIRST 14
+#define CMD_TRACK_MAX 20
+#define CMD_EXTRACT_STATUS 34
+#define CMD_SEARCH_WEB 35
+#define CMD_COUNT 40
+#define CACHE_TTL_SECONDS 1800       /* sucesso: 30 min */
+#define CACHE_EMPTY_TTL_SECONDS 180  /* "nao achei": 3 min */
+/* Erro/timeout nao e reaproveitado: abrir de novo busca de novo. */
+#define WAIT_TIMEOUT_MS 27000
+/* Faixas embutidas: so cabecalho do MKV, teto bem menor. */
+#define TRACKS_WAIT_TIMEOUT_MS 25000
 
 static HINSTANCE g_instance = NULL;
 static LONG g_ref_count = 0;
@@ -52,15 +69,26 @@ typedef struct MenuObj {
     wchar_t file[MAX_PATH * 2];
     wchar_t install_dir[MAX_PATH * 2];
     wchar_t cache_path[MAX_PATH * 2];
+    wchar_t tracks_cache_path[MAX_PATH * 2];
     HMENU submenu;
+    HMENU extract_submenu;
     HBITMAP bitmap;
+    HBITMAP extract_bitmap;
     UINT id_first;
     BOOL populated;
+    BOOL extract_populated;
+    BOOL is_mkv;
     BOOL cache_was_fresh;
     BOOL helper_failed;
     HANDLE helper_process;
     FILETIME helper_start;
+    BOOL tracks_helper_failed;
+    HANDLE tracks_helper_process;
+    FILETIME tracks_helper_start;
     int item_count;
+    int track_count;
+    int track_numbers[CMD_TRACK_MAX];
+    BOOL track_disabled[CMD_TRACK_MAX];
 } MenuObj;
 
 static MenuObj *obj_from_menu(IContextMenu3 *self) {
@@ -84,6 +112,11 @@ static BOOL has_video_extension(const wchar_t *path) {
     return FALSE;
 }
 
+static BOOL has_mkv_extension(const wchar_t *path) {
+    const wchar_t *dot = wcsrchr(path, L'.');
+    return dot && _wcsicmp(dot, L".mkv") == 0;
+}
+
 static uint64_t fnv1a64(const unsigned char *data, size_t len) {
     uint64_t h = 0xCBF29CE484222325ULL;
     for (size_t i = 0; i < len; i++) {
@@ -93,13 +126,7 @@ static uint64_t fnv1a64(const unsigned char *data, size_t len) {
     return h;
 }
 
-/* Mesmo calculo do Python: FNV-1a de "<caminho>|pt-BR|cache-v9"
-   em UTF-8. O v8 (v1.2.8) faz cache
-   de versao anterior nao ser reaproveitado. */
-static void compute_cache_path(MenuObj *obj) {
-    wchar_t key[MAX_PATH * 2 + 16];
-    _snwprintf(key, sizeof(key) / sizeof(wchar_t),
-               L"%s|pt-BR|cache-v9", obj->file);
+static uint64_t cache_key_hash(const wchar_t *key) {
     int needed = WideCharToMultiByte(CP_UTF8, 0, key, -1, NULL, 0,
                                      NULL, NULL);
     char *utf8 = (char *)malloc(needed > 0 ? needed : 1);
@@ -109,9 +136,29 @@ static void compute_cache_path(MenuObj *obj) {
         hash = fnv1a64((unsigned char *)utf8, strlen(utf8));
     }
     free(utf8);
+    return hash;
+}
+
+/* Mesmo calculo do Python: FNV-1a de "<caminho>|pt-BR|cache-v17"
+   em UTF-8. O marcador v17 fica CONGELADO (v1.3.7): mudar o nome
+   do cache a cada versao quebrava a caixinha quando o Explorer
+   continuava com a DLL antiga carregada apos atualizar -- ela
+   esperava o cache da versao dela e o helper novo gravava outro
+   nome. O helper tambem grava nos nomes das versoes recentes. */
+static void compute_cache_path(MenuObj *obj) {
+    wchar_t key[MAX_PATH * 2 + 16];
+    _snwprintf(key, sizeof(key) / sizeof(wchar_t),
+               L"%s|pt-BR|cache-v17", obj->file);
     _snwprintf(obj->cache_path, sizeof(obj->cache_path) / sizeof(wchar_t),
-               L"%s\\cache\\submenu-v9-%016llx.json", obj->install_dir,
-               (unsigned long long)hash);
+               L"%s\\cache\\submenu-v17-%016llx.json", obj->install_dir,
+               (unsigned long long)cache_key_hash(key));
+    /* Cache das faixas embutidas: "<caminho>|faixas|cache-v17". */
+    _snwprintf(key, sizeof(key) / sizeof(wchar_t),
+               L"%s|faixas|cache-v17", obj->file);
+    _snwprintf(obj->tracks_cache_path,
+               sizeof(obj->tracks_cache_path) / sizeof(wchar_t),
+               L"%s\\cache\\faixas-v17-%016llx.json", obj->install_dir,
+               (unsigned long long)cache_key_hash(key));
 }
 
 static void derive_install_dir(MenuObj *obj) {
@@ -120,13 +167,53 @@ static void derive_install_dir(MenuObj *obj) {
     if (!GetModuleFileNameW(g_instance, dll_path,
                             sizeof(dll_path) / sizeof(wchar_t)))
         return;
-    /* ...\BuscadorDeLegendas\app\AcharLegendaMenu-1.2.8.dll */
+    /* ...\BuscadorDeLegendas\app\AcharLegendaMenu-1.3.7.dll */
     wchar_t *slash = wcsrchr(dll_path, L'\\');
     if (slash) *slash = L'\0';              /* ...\app */
     slash = wcsrchr(dll_path, L'\\');
     if (slash) *slash = L'\0';              /* ...\BuscadorDeLegendas */
     copy_wide(obj->install_dir,
               sizeof(obj->install_dir) / sizeof(wchar_t), dll_path);
+}
+
+/* Diagnostico simples em <install>\diagnostico.txt: etapa, arquivo
+   e erro exato, para o Carlos mandar se a caixinha falhar. Sem
+   chave, sem conteudo do video. Nunca quebra o menu. */
+static void diag_log(MenuObj *obj, const wchar_t *stage,
+                     DWORD error_code) {
+    if (!obj->install_dir[0]) return;
+    wchar_t path[MAX_PATH * 2];
+    _snwprintf(path, sizeof(path) / sizeof(wchar_t),
+               L"%s\\diagnostico.txt", obj->install_dir);
+    HANDLE file = CreateFileW(path, FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              NULL, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER size;
+    if (GetFileSizeEx(file, &size) &&
+        size.QuadPart > 512 * 1024) {
+        CloseHandle(file);
+        return; /* helper Python corta o arquivo ao registrar */
+    }
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    wchar_t line[1024];
+    int len = _snwprintf(
+        line, sizeof(line) / sizeof(wchar_t),
+        L"[%04d-%02d-%02d %02d:%02d:%02d] DLL 1.3.7 %s erro=%lu "
+        L"arquivo=%s\r\n",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+        now.wSecond, stage, (unsigned long)error_code, obj->file);
+    if (len > 0) {
+        char utf8[3072];
+        int bytes = WideCharToMultiByte(CP_UTF8, 0, line, len, utf8,
+                                        sizeof(utf8), NULL, NULL);
+        DWORD written = 0;
+        if (bytes > 0)
+            WriteFile(file, utf8, (DWORD)bytes, &written, NULL);
+    }
+    CloseHandle(file);
 }
 
 static void append_quoted_arg(wchar_t *command, size_t capacity,
@@ -158,22 +245,19 @@ static void append_quoted_arg(wchar_t *command, size_t capacity,
 /* Dispara o app escondido (sem CMD). Devolve o handle do processo
    ou NULL. Quem chama fecha o handle. */
 static HANDLE spawn_app(MenuObj *obj, const wchar_t *mode,
-                        const wchar_t *arg1, const wchar_t *arg2) {
-    /* Processo do app com nome proprio p/ Gerenciador de Tarefas;
-       pythonw.exe embutido de reserva se ele faltar. */
-    wchar_t pythonw[MAX_PATH * 2], fallback[MAX_PATH * 2];
+                        const wchar_t *arg1, const wchar_t *arg2,
+                        const wchar_t *arg3) {
+    /* Processo do app: pythonw.exe ORIGINAL do Python embutido,
+       sem remendo (a copia renomeada das versoes antigas virou
+       gatilho de antivirus e saiu na v1.3.0). */
+    wchar_t pythonw[MAX_PATH * 2];
     wchar_t app_py[MAX_PATH * 2];
     _snwprintf(pythonw, sizeof(pythonw) / sizeof(wchar_t),
-               L"%s\\python\\AcharLegenda.exe", obj->install_dir);
-    _snwprintf(fallback, sizeof(fallback) / sizeof(wchar_t),
                L"%s\\python\\pythonw.exe", obj->install_dir);
     _snwprintf(app_py, sizeof(app_py) / sizeof(wchar_t),
                L"%s\\app\\app.py", obj->install_dir);
-    /* Nome bonito primeiro; se o Windows/antivirus bloquear ele
-       (aconteceu na v1.2.2), usa o pythonw.exe de reserva para a
-       caixinha continuar funcionando. */
-    const wchar_t *candidates[2] = {pythonw, fallback};
-    for (int attempt = 0; attempt < 2; attempt++) {
+    const wchar_t *candidates[1] = {pythonw};
+    for (int attempt = 0; attempt < 1; attempt++) {
         if (GetFileAttributesW(candidates[attempt]) ==
             INVALID_FILE_ATTRIBUTES)
             continue;
@@ -184,6 +268,7 @@ static HANDLE spawn_app(MenuObj *obj, const wchar_t *mode,
         if (mode) append_quoted_arg(command, capacity, mode);
         if (arg1) append_quoted_arg(command, capacity, arg1);
         if (arg2) append_quoted_arg(command, capacity, arg2);
+        if (arg3) append_quoted_arg(command, capacity, arg3);
         STARTUPINFOW startup;
         memset(&startup, 0, sizeof(startup));
         startup.cb = sizeof(startup);
@@ -208,23 +293,10 @@ static BOOL file_mtime(const wchar_t *path, FILETIME *out) {
     return TRUE;
 }
 
-static BOOL cache_is_fresh(MenuObj *obj) {
-    FILETIME mtime;
-    if (!file_mtime(obj->cache_path, &mtime)) return FALSE;
-    FILETIME now;
-    GetSystemTimeAsFileTime(&now);
-    ULARGE_INTEGER a, b;
-    a.LowPart = mtime.dwLowDateTime; a.HighPart = mtime.dwHighDateTime;
-    b.LowPart = now.dwLowDateTime; b.HighPart = now.dwHighDateTime;
-    if (b.QuadPart < a.QuadPart) return TRUE; /* relogio andou p/ tras */
-    uint64_t age_seconds = (b.QuadPart - a.QuadPart) / 10000000ULL;
-    return age_seconds <= CACHE_TTL_SECONDS;
-}
-
 /* ------------------------------------------------------- cache JSON ---- */
 /* Le o cache e devolve o texto em wide chars (malloc) ou NULL. */
-static wchar_t *read_cache_text(MenuObj *obj) {
-    HANDLE file = CreateFileW(obj->cache_path, GENERIC_READ,
+static wchar_t *read_cache_text_path(const wchar_t *cache_path) {
+    HANDLE file = CreateFileW(cache_path, GENERIC_READ,
                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) return NULL;
@@ -323,9 +395,10 @@ typedef struct SubmenuCache {
     BOOL valid;
 } SubmenuCache;
 
-static BOOL parse_cache(MenuObj *obj, SubmenuCache *out) {
+static BOOL parse_cache_path(const wchar_t *cache_path,
+                             SubmenuCache *out) {
     memset(out, 0, sizeof(*out));
-    wchar_t *text = read_cache_text(obj);
+    wchar_t *text = read_cache_text_path(cache_path);
     if (!text) return FALSE;
     const wchar_t *status_pos = wcsstr(text, L"\"status\"");
     if (!status_pos ||
@@ -348,6 +421,124 @@ static BOOL parse_cache(MenuObj *obj, SubmenuCache *out) {
     out->valid = TRUE;
     free(text);
     return TRUE;
+}
+
+static BOOL parse_cache(MenuObj *obj, SubmenuCache *out) {
+    return parse_cache_path(obj->cache_path, out);
+}
+
+/* Cache das faixas embutidas do MKV: rotulo + numero da faixa +
+   desabilitada (imagem) por item, na ordem gravada pelo helper
+   (portugues primeiro). */
+typedef struct TracksCache {
+    wchar_t status[32];
+    wchar_t error[160];
+    wchar_t labels[CMD_TRACK_MAX][256];
+    int track_numbers[CMD_TRACK_MAX];
+    BOOL disabled[CMD_TRACK_MAX];
+    int count;
+    BOOL valid;
+} TracksCache;
+
+static BOOL json_int_value(const wchar_t *pos, const wchar_t *limit,
+                           int *out) {
+    if (!pos) return FALSE;
+    const wchar_t *colon = wcschr(pos, L':');
+    if (!colon || (limit && colon > limit)) return FALSE;
+    const wchar_t *p = colon + 1;
+    while (*p == L' ' || *p == L'\t') p++;
+    BOOL negative = FALSE;
+    if (*p == L'-') { negative = TRUE; p++; }
+    if (*p < L'0' || *p > L'9') return FALSE;
+    long value = 0;
+    while (*p >= L'0' && *p <= L'9') {
+        value = value * 10 + (*p - L'0');
+        p++;
+    }
+    *out = (int)(negative ? -value : value);
+    return TRUE;
+}
+
+static BOOL json_bool_value(const wchar_t *pos, const wchar_t *limit,
+                            BOOL *out) {
+    if (!pos) return FALSE;
+    const wchar_t *colon = wcschr(pos, L':');
+    if (!colon || (limit && colon > limit)) return FALSE;
+    const wchar_t *p = colon + 1;
+    while (*p == L' ' || *p == L'\t') p++;
+    if (wcsncmp(p, L"true", 4) == 0) { *out = TRUE; return TRUE; }
+    if (wcsncmp(p, L"false", 5) == 0) { *out = FALSE; return TRUE; }
+    return FALSE;
+}
+
+static BOOL parse_tracks_cache(MenuObj *obj, TracksCache *out) {
+    memset(out, 0, sizeof(*out));
+    wchar_t *text = read_cache_text_path(obj->tracks_cache_path);
+    if (!text) return FALSE;
+    const wchar_t *status_pos = wcsstr(text, L"\"status\"");
+    if (!status_pos ||
+        !json_string_value(status_pos, out->status,
+                           sizeof(out->status) / sizeof(wchar_t))) {
+        free(text);
+        return FALSE;
+    }
+    const wchar_t *error_pos = wcsstr(text, L"\"error\":");
+    if (error_pos)
+        json_string_value(error_pos, out->error,
+                          sizeof(out->error) / sizeof(wchar_t));
+    const wchar_t *pos = text;
+    while (out->count < CMD_TRACK_MAX) {
+        pos = wcsstr(pos, L"\"label\"");
+        if (!pos) break;
+        const wchar_t *next = json_string_value(
+            pos, out->labels[out->count],
+            sizeof(out->labels[0]) / sizeof(wchar_t));
+        if (!next) break;
+        const wchar_t *next_label = wcsstr(next, L"\"label\"");
+        int number = 0;
+        BOOL disabled = FALSE;
+        const wchar_t *track_pos = wcsstr(next, L"\"track\"");
+        if (track_pos && (!next_label || track_pos < next_label))
+            json_int_value(track_pos, next_label, &number);
+        const wchar_t *disabled_pos = wcsstr(next, L"\"disabled\"");
+        if (disabled_pos && (!next_label || disabled_pos < next_label))
+            json_bool_value(disabled_pos, next_label, &disabled);
+        if (out->labels[out->count][0]) {
+            out->track_numbers[out->count] = number;
+            out->disabled[out->count] = disabled;
+            out->count++;
+        }
+        pos = next;
+    }
+    out->valid = TRUE;
+    free(text);
+    return TRUE;
+}
+
+/* Cache reaproveitavel? Depende do status, nao so da idade:
+   sucesso vale 30 min, "nao achei" vale 3 min e erro/timeout
+   nunca vale -- a proxima abertura dispara o helper de novo e a
+   caixinha se recupera sozinha, sem reiniciar o Explorer. */
+static BOOL cache_is_fresh(MenuObj *obj) {
+    FILETIME mtime;
+    if (!file_mtime(obj->cache_path, &mtime)) return FALSE;
+    SubmenuCache data;
+    if (!parse_cache(obj, &data)) return FALSE;
+    uint64_t ttl;
+    if (wcscmp(data.status, L"ok") == 0 && data.count > 0)
+        ttl = CACHE_TTL_SECONDS;
+    else if (wcscmp(data.status, L"empty") == 0)
+        ttl = CACHE_EMPTY_TTL_SECONDS;
+    else
+        return FALSE; /* error/timeout: busca de novo */
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER a, b;
+    a.LowPart = mtime.dwLowDateTime; a.HighPart = mtime.dwHighDateTime;
+    b.LowPart = now.dwLowDateTime; b.HighPart = now.dwHighDateTime;
+    if (b.QuadPart < a.QuadPart) return TRUE; /* relogio andou p/ tras */
+    uint64_t age_seconds = (b.QuadPart - a.QuadPart) / 10000000ULL;
+    return age_seconds <= ttl;
 }
 
 static void clear_menu(HMENU menu) {
@@ -420,6 +611,147 @@ static void populate_submenu(MenuObj *obj) {
         add_status_and_open(obj, L"Demorou demais para buscar");
     } else {
         add_status_and_open(obj, L"Não consegui buscar agora");
+    }
+}
+
+static void add_extract_status_and_search(MenuObj *obj,
+                                          const wchar_t *status) {
+    AppendMenuW(obj->extract_submenu, MF_STRING | MF_GRAYED,
+                obj->id_first + CMD_EXTRACT_STATUS, status);
+    AppendMenuW(obj->extract_submenu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(obj->extract_submenu, MF_STRING,
+                obj->id_first + CMD_SEARCH_WEB,
+                L"Buscar na internet");
+}
+
+/* Espera o helper das faixas (teto claro) e popula a caixinha de
+   "Extrair legenda embutida" com as legendas de dentro do MKV.
+   Cache de ERRO so vale depois que o helper desta abertura
+   terminou (antes disso pode ser o erro da abertura anterior, com
+   a margem de relogio -- era um jeito de a caixinha mostrar
+   "Nao consegui ler" mesmo com a leitura funcionando). Erro de
+   verdade ganha uma segunda tentativa do helper antes de mostrar
+   a mensagem, com o motivo simples quando houver. */
+static BOOL wait_tracks_helper(MenuObj *obj, TracksCache *data,
+                               BOOL *timed_out) {
+    *timed_out = FALSE;
+    ULONGLONG deadline = GetTickCount64() + TRACKS_WAIT_TIMEOUT_MS;
+    for (;;) {
+        BOOL helper_done = obj->tracks_helper_process &&
+            WaitForSingleObject(obj->tracks_helper_process, 0) ==
+                WAIT_OBJECT_0;
+        FILETIME mtime;
+        if (file_mtime(obj->tracks_cache_path, &mtime) &&
+            CompareFileTime(&mtime, &obj->tracks_helper_start) >= 0 &&
+            parse_tracks_cache(obj, data)) {
+            if (helper_done ||
+                wcscmp(data->status, L"error") != 0)
+                return TRUE;
+            /* Erro com helper ainda rodando: e o cache velho. */
+        }
+        if (helper_done) {
+            /* Ultima chance: le o cache mesmo se o mtime parecer
+               velho (relogio/mtime de disco lento nao pode esconder
+               o resultado que o helper acabou de gravar). */
+            if (parse_tracks_cache(obj, data) &&
+                (data->count > 0 ||
+                 wcscmp(data->status, L"empty") == 0 ||
+                 wcscmp(data->status, L"error") == 0))
+                return TRUE;
+            diag_log(obj, L"faixas helper terminou sem cache",
+                     GetLastError());
+            return FALSE;
+        }
+        if (GetTickCount64() >= deadline) {
+            *timed_out = TRUE;
+            return FALSE;
+        }
+        Sleep(50);
+    }
+}
+
+static void start_tracks_helper(MenuObj *obj) {
+    obj->tracks_helper_failed = FALSE;
+    if (obj->tracks_helper_process) {
+        CloseHandle(obj->tracks_helper_process);
+        obj->tracks_helper_process = NULL;
+    }
+    GetSystemTimeAsFileTime(&obj->tracks_helper_start);
+    ULARGE_INTEGER t;
+    t.LowPart = obj->tracks_helper_start.dwLowDateTime;
+    t.HighPart = obj->tracks_helper_start.dwHighDateTime;
+    t.QuadPart -= 2ULL * 10000000ULL; /* margem de relogio/mtime */
+    obj->tracks_helper_start.dwLowDateTime = t.LowPart;
+    obj->tracks_helper_start.dwHighDateTime = t.HighPart;
+    obj->tracks_helper_process = spawn_app(
+        obj, L"--faixas-embutidas", obj->file, NULL, NULL);
+    if (!obj->tracks_helper_process) {
+        obj->tracks_helper_failed = TRUE;
+        diag_log(obj, L"faixas helper NAO abriu", GetLastError());
+    } else {
+        diag_log(obj, L"faixas helper disparado", 0);
+    }
+}
+
+static void populate_extract_submenu(MenuObj *obj) {
+    if (obj->extract_populated || !obj->extract_submenu) return;
+    obj->extract_populated = TRUE;
+    TracksCache data;
+    memset(&data, 0, sizeof(data));
+    BOOL have = FALSE;
+    BOOL timed_out = FALSE;
+    if (!obj->tracks_helper_failed) {
+        have = wait_tracks_helper(obj, &data, &timed_out);
+        if (have && wcscmp(data.status, L"error") == 0) {
+            /* Segunda chance: disco lento/ocupado nao pode virar
+               erro definitivo na caixinha. */
+            start_tracks_helper(obj);
+            if (!obj->tracks_helper_failed) {
+                TracksCache retry;
+                memset(&retry, 0, sizeof(retry));
+                BOOL retry_timeout = FALSE;
+                if (wait_tracks_helper(obj, &retry, &retry_timeout))
+                    data = retry;
+                else if (retry_timeout)
+                    timed_out = TRUE;
+            }
+        }
+    }
+    clear_menu(obj->extract_submenu);
+    obj->track_count = 0;
+    if (have && data.count > 0) {
+        for (int i = 0; i < data.count; i++) {
+            UINT flags = MF_STRING;
+            if (data.disabled[i]) flags |= MF_GRAYED;
+            AppendMenuW(obj->extract_submenu, flags,
+                        obj->id_first + CMD_TRACK_FIRST + i,
+                        data.labels[i]);
+            obj->track_numbers[i] = data.track_numbers[i];
+            obj->track_disabled[i] = data.disabled[i];
+        }
+        obj->track_count = data.count;
+        AppendMenuW(obj->extract_submenu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(obj->extract_submenu, MF_STRING,
+                    obj->id_first + CMD_SEARCH_WEB,
+                    L"Buscar na internet");
+    } else if (have && wcscmp(data.status, L"empty") == 0) {
+        add_extract_status_and_search(
+            obj, L"Nenhuma legenda embutida neste MKV");
+    } else if (obj->tracks_helper_failed) {
+        add_extract_status_and_search(
+            obj, L"Não consegui abrir o leitor do MKV");
+    } else if (timed_out) {
+        diag_log(obj, L"faixas helper nao respondeu (timeout)", 0);
+        add_extract_status_and_search(
+            obj, L"Demorou demais para ler o MKV");
+    } else if (have && data.error[0]) {
+        wchar_t message[256];
+        _snwprintf(message, sizeof(message) / sizeof(wchar_t),
+                   L"Não consegui ler: %s", data.error);
+        add_extract_status_and_search(obj, message);
+    } else {
+        add_extract_status_and_search(
+            obj, L"Não consegui ler as legendas embutidas");
     }
 }
 
@@ -537,6 +869,7 @@ static HRESULT WINAPI Init_Initialize(IShellExtInit *self,
     }
     ReleaseStgMedium(&medium);
     derive_install_dir(obj);
+    obj->is_mkv = obj->file[0] && has_mkv_extension(obj->file);
     if (obj->file[0]) compute_cache_path(obj);
     return S_OK;
 }
@@ -565,7 +898,9 @@ static HRESULT WINAPI Ctx_QueryContextMenu(IContextMenu3 *self,
     if (id_last - id_first + 1 < CMD_COUNT) return S_OK;
     obj->id_first = id_first;
     obj->populated = FALSE;
+    obj->extract_populated = FALSE;
     obj->item_count = 0;
+    obj->track_count = 0;
     obj->submenu = CreatePopupMenu();
     if (!obj->submenu) return E_OUTOFMEMORY;
     AppendMenuW(obj->submenu, MF_STRING | MF_GRAYED,
@@ -586,6 +921,49 @@ static HRESULT WINAPI Ctx_QueryContextMenu(IContextMenu3 *self,
         item.hbmpItem = obj->bitmap;
         SetMenuItemInfoW(menu, index, TRUE, &item);
     }
+    /* Num .mkv, "Extrair legenda embutida" logo ABAIXO do "Achar
+       legenda", tambem com setinha: os dois itens saem desta
+       mesma extensao para ficarem juntinhos (o item estatico da
+       v1.3.2 caia longe no menu). So MKV, como o Carlos pediu. */
+    if (obj->is_mkv) {
+        obj->extract_submenu = CreatePopupMenu();
+        if (obj->extract_submenu) {
+            AppendMenuW(obj->extract_submenu, MF_STRING | MF_GRAYED,
+                        id_first + CMD_EXTRACT_STATUS,
+                        L"Lendo as legendas do MKV…");
+            if (InsertMenuW(menu, index + 1,
+                            MF_BYPOSITION | MF_POPUP | MF_STRING,
+                            (UINT_PTR)obj->extract_submenu,
+                            L"Extrair legenda embutida")) {
+                if (!obj->extract_bitmap)
+                    obj->extract_bitmap = create_menu_bitmap(obj);
+                if (obj->extract_bitmap) {
+                    MENUITEMINFOW item;
+                    memset(&item, 0, sizeof(item));
+                    item.cbSize = sizeof(item);
+                    item.fMask = MIIM_BITMAP;
+                    item.hbmpItem = obj->extract_bitmap;
+                    SetMenuItemInfoW(menu, index + 1, TRUE, &item);
+                }
+            } else {
+                DestroyMenu(obj->extract_submenu);
+                obj->extract_submenu = NULL;
+            }
+        }
+    }
+    /* Helper das faixas embutidas (so .mkv) PRIMEIRO: le so os
+       cabecalhos do MKV e grava/toca o cache; a caixinha espera
+       esse cache. Antes do helper de busca para a leitura local
+       nao disputar disco com a busca/hash. */
+    if (obj->is_mkv && obj->extract_submenu) {
+        start_tracks_helper(obj);
+    } else {
+        obj->tracks_helper_failed = FALSE;
+        if (obj->tracks_helper_process) {
+            CloseHandle(obj->tracks_helper_process);
+            obj->tracks_helper_process = NULL;
+        }
+    }
     /* Dispara a busca escondida ja, para a caixinha abrir pronta. */
     obj->cache_was_fresh = cache_is_fresh(obj);
     obj->helper_failed = FALSE;
@@ -594,6 +972,11 @@ static HRESULT WINAPI Ctx_QueryContextMenu(IContextMenu3 *self,
         obj->helper_process = NULL;
     }
     if (!obj->cache_was_fresh) {
+        /* Apaga o cache velho (erro/vazio vencido) antes de buscar:
+           a espera da caixinha so pode ler o resultado DESTA busca,
+           nunca o erro gravado antes -- mesmo se ele foi gravado
+           agorinha. */
+        DeleteFileW(obj->cache_path);
         GetSystemTimeAsFileTime(&obj->helper_start);
         /* Margem de 2s para diferenca de relogio/mtime. */
         ULARGE_INTEGER t;
@@ -603,7 +986,7 @@ static HRESULT WINAPI Ctx_QueryContextMenu(IContextMenu3 *self,
         obj->helper_start.dwLowDateTime = t.LowPart;
         obj->helper_start.dwHighDateTime = t.HighPart;
         obj->helper_process = spawn_app(
-            obj, L"--submenu-search", obj->file, NULL);
+            obj, L"--submenu-search", obj->file, NULL, NULL);
         if (!obj->helper_process) obj->helper_failed = TRUE;
     }
     return MAKE_HRESULT(SEVERITY_SUCCESS, 0, CMD_COUNT);
@@ -622,9 +1005,22 @@ static HRESULT WINAPI Ctx_InvokeCommand(IContextMenu3 *self,
         _snwprintf(index_text, sizeof(index_text) / sizeof(wchar_t),
                    L"%u", offset - CMD_SUB_FIRST);
         process = spawn_app(obj, L"--download-cached",
-                            obj->cache_path, index_text);
-    } else if (offset == CMD_OPEN_FULL || offset == CMD_TOP) {
-        process = spawn_app(obj, L"--gui", obj->file, NULL);
+                            obj->cache_path, index_text, NULL);
+    } else if (offset >= CMD_TRACK_FIRST &&
+               offset < CMD_TRACK_FIRST + CMD_TRACK_MAX &&
+               (int)(offset - CMD_TRACK_FIRST) < obj->track_count &&
+               !obj->track_disabled[offset - CMD_TRACK_FIRST]) {
+        wchar_t track_text[16];
+        _snwprintf(track_text, sizeof(track_text) / sizeof(wchar_t),
+                   L"%d",
+                   obj->track_numbers[offset - CMD_TRACK_FIRST]);
+        process = spawn_app(obj, L"--extrair-faixa", obj->file,
+                            track_text, NULL);
+    } else if (offset == CMD_EXTRACT_TOP) {
+        process = spawn_app(obj, L"--extrair", obj->file, NULL, NULL);
+    } else if (offset == CMD_OPEN_FULL || offset == CMD_TOP ||
+               offset == CMD_SEARCH_WEB) {
+        process = spawn_app(obj, L"--gui", obj->file, NULL, NULL);
     } else {
         return E_INVALIDARG;
     }
@@ -649,6 +1045,16 @@ static HRESULT WINAPI Ctx_GetCommandString(IContextMenu3 *self,
     } else if (id >= CMD_SUB_FIRST && id < CMD_SUB_FIRST + CMD_SUB_MAX) {
         verb = L"baixarlegenda";
         help = L"Baixa esta legenda ao lado do vídeo";
+    } else if (id == CMD_EXTRACT_TOP) {
+        verb = L"extrairlegenda";
+        help = L"Extrai uma legenda embutida deste MKV";
+    } else if (id >= CMD_TRACK_FIRST &&
+               id < CMD_TRACK_FIRST + CMD_TRACK_MAX) {
+        verb = L"extrairfaixa";
+        help = L"Extrai esta legenda embutida ao lado do vídeo";
+    } else if (id == CMD_SEARCH_WEB) {
+        verb = L"buscarlegenda";
+        help = L"Busca a legenda em português na internet";
     } else {
         return E_INVALIDARG;
     }
@@ -674,6 +1080,9 @@ static HRESULT WINAPI Ctx_HandleMenuMsg(IContextMenu3 *self, UINT msg,
     MenuObj *obj = obj_from_menu(self);
     if (msg == WM_INITMENUPOPUP && (HMENU)wp == obj->submenu)
         populate_submenu(obj);
+    else if (msg == WM_INITMENUPOPUP &&
+             (HMENU)wp == obj->extract_submenu)
+        populate_extract_submenu(obj);
     (void)lp;
     return S_OK;
 }
@@ -684,6 +1093,9 @@ static HRESULT WINAPI Ctx_HandleMenuMsg2(IContextMenu3 *self, UINT msg,
     MenuObj *obj = obj_from_menu(self);
     if (msg == WM_INITMENUPOPUP && (HMENU)wp == obj->submenu)
         populate_submenu(obj);
+    else if (msg == WM_INITMENUPOPUP &&
+             (HMENU)wp == obj->extract_submenu)
+        populate_extract_submenu(obj);
     if (result) *result = 0;
     (void)lp;
     return S_OK;
@@ -724,7 +1136,10 @@ static ULONG WINAPI Menu_Release(void *self) {
     LONG ref = InterlockedDecrement(&obj->ref);
     if (ref == 0) {
         if (obj->helper_process) CloseHandle(obj->helper_process);
+        if (obj->tracks_helper_process)
+            CloseHandle(obj->tracks_helper_process);
         if (obj->bitmap) DeleteObject(obj->bitmap);
+        if (obj->extract_bitmap) DeleteObject(obj->extract_bitmap);
         /* O submenu pertence ao menu do Explorer depois de inserido;
            nao destruir aqui (seria destruicao dupla). */
         free(obj);

@@ -1,6 +1,36 @@
 # Achar Legenda
 
-Versão atual: **v1.2.8** — correção da busca por episódio:
+Versão atual: **v1.3.7** — num arquivo **.mkv**, o botão
+direito mostra **Extrair legenda embutida** logo abaixo do
+**Achar legenda**, também com setinha: abre uma caixinha com
+as legendas de dentro do MKV (português primeiro, ex.:
+"Português (Brasil) — Completa", "Português — Forçada",
+"Inglês") e você clica na faixa que quiser extrair; ela sai
+como `.srt` ao lado do vídeo, com o mesmo nome, sem precisar
+de MKVToolNix/FFmpeg instalados. Legenda de imagem (tipo
+PGS) aparece marcada como imagem e desabilitada. Só MKV
+mesmo: em MP4 e outros formatos esse item não aparece. Se o
+MKV não tiver legenda embutida, a caixinha avisa e oferece
+buscar na internet. Na janela completa, buscando em
+Português (Brasil), as legendas em inglês também são listadas,
+sempre no fim da lista, depois de todas as em português (com
+separador "— Em inglês —"; os importantes são os PT-BR). Na
+caixinha do botão direito e na pasta da série continua só
+português. Também é menos suspeito para o antivírus:
+sem executável remendado (só o `pythonw.exe` original do
+Python embutido, intacto), conteúdo embutido como recurso
+do próprio .exe (nada anexado depois do fim do arquivo),
+informações de versão completas e manifesto sem pedir
+administrador. A caixinha também não fica mais presa num
+erro velho: se uma busca falhar, abrir a caixinha de novo busca
+de novo (erro não fica guardado), "não achei" vale só 3 minutos
+e atualizar o aplicativo limpa os resultados guardados da
+caixinha (configuração e chaves ficam). Se o OpenSubtitles recusar o download com a chave (limite do dia/login, erro 403), o aplicativo tenta sozinho outro jeito de baixar a MESMA legenda antes de mostrar erro. Baixando pela janela completa, o botão **Fechar** do pop-up “Legenda pronta!” fecha o aplicativo inteiro (e **Abrir pasta** abre a pasta e também fecha); pelos caminhos do botão direito, Fechar fecha só o pop-up.
+ Quando a fonte avaliou
+a legenda, a caixinha e a janela completa mostram a avaliação
+em estrelas (ex.: **★ 4,8**, de 0 a 5) e, entre legendas
+parecidas, as mais bem avaliadas vêm primeiro — a igual ao seu
+arquivo continua no topo. Também reconhece episódio com espaço:
 arquivos escritos como `S01 E01` (com espaço), `S01.E01`,
 `S01-E01`, `1x01`, `Season 1 Episode 1` ou
 `Temporada 1 Episódio 1` agora são reconhecidos; se não achar
@@ -39,7 +69,7 @@ fontes, configurações e remover o submenu).
   interna mantida para preservar configuração/chaves/cache das
   versões anteriores) com barrinha de progresso e instala o submenu
   só para o usuário atual, sem pedir administrador.
-- Abrir a v1.2.8 por cima das versões anteriores migra sem duplicar: sai o item
+- Abrir a v1.3.7 por cima das versões anteriores migra sem duplicar: sai o item
   “Buscar legendas”, entra “Achar legenda” com logo, mesmo CLSID,
   configuração/chaves preservadas. Se o submenu não registrar neste
   Windows, o app deixa o botão simples “Achar legenda” abrindo a
@@ -47,19 +77,18 @@ fontes, configurações e remover o submenu).
 - A primeira abertura da caixinha pode demorar alguns segundos
   buscando na internet (nome literal do arquivo + título, em
   paralelo); depois o resultado fica guardado por 30 minutos e
-  abre rapidinho. O cache é versionado: resultado guardado por
-  versão antiga não é reaproveitado.
+  abre rapidinho. Erro de busca não fica guardado: abrir de novo
+  tenta de novo. O cache é versionado e limpo ao atualizar:
+  resultado guardado por versão antiga não é reaproveitado.
 - No Gerenciador de Tarefas, o processo que busca/baixa/abre a
-  janela aparece como **Achar Legenda** (aba Processos, com a logo;
-  na aba Detalhes, `AcharLegenda.exe`). Parado, sem usar, não fica
-  processo nenhum aberto. Se o Windows/antivírus bloquear esse
-  executável (aconteceu no PC do Carlos na v1.2.2), o app abre
-  automaticamente com o interpretador de reserva para funcionar de
-  qualquer jeito; nesse caso o Gerenciador de Tarefas pode mostrar
-  "Python" enquanto ele roda.
+  janela aparece como **Python** (`pythonw.exe` original do Python
+  embutido, sem remendo nenhum — a cópia renomeada das versões
+  antigas virou gatilho de antivírus e saiu na v1.3.0; atualizar
+  apaga essa cópia antiga). Parado, sem usar, não fica processo
+  nenhum aberto.
 - Para remover: abra a janela completa (pelo fim da caixinha) e
-  clique em **Remover submenu** (sai o item dos vídeos e o da
-  pasta). Abrir o `AcharLegenda.exe` de novo
+  clique em **Remover submenu** (sai o item dos vídeos, o da
+  pasta e o de extrair do .mkv). Abrir o `AcharLegenda.exe` de novo
   reinstala.
 - No Windows 11, itens clássicos do menu podem ficar em
   **Mostrar mais opções**.

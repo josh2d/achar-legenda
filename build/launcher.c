@@ -1,8 +1,10 @@
 /*
  * Achar Legenda - lancador do executavel unico.
  *
- * Este .exe carrega o aplicativo inteiro embutido no fim do arquivo
- * (Python + app). Na primeira vez ele extrai tudo
+ * Este .exe carrega o aplicativo inteiro embutido como RECURSO
+ * (RCDATA, dentro da secao .rsrc do PE - nada anexado depois do
+ * fim do executavel, que era gatilho de antivirus). Na primeira
+ * vez ele extrai tudo
  * para %LOCALAPPDATA%\BuscadorDeLegendas mostrando uma barrinha de
  * progresso, e depois abre o aplicativo sem janela de CMD.
  * Nas proximas vezes abre direto.
@@ -19,9 +21,9 @@
 
 #include "miniz.h"
 
-#define APP_VERSION L"1.2.8"
-#define FOOTER_MAGIC "BUSCADOR_LEGENDAS_V1"
-#define FOOTER_SIZE 40 /* magic 20 + offset 8 + size 8 + pad 4 */
+#define APP_VERSION L"1.3.7"
+/* Recurso com o ZIP do aplicativo (ver build/app.rc). */
+#define PAYLOAD_RESOURCE_ID 101
 
 static HWND g_window = NULL;
 static HWND g_progress = NULL;
@@ -145,64 +147,27 @@ static void write_marker(const wchar_t *install_dir) {
     }
 }
 
-/* Le o ZIP embutido no fim deste .exe (rodape com magic + offset + tamanho). */
-static unsigned char *read_payload(size_t *out_size) {
-    wchar_t exe_path[MAX_PATH * 2];
-    if (!GetModuleFileNameW(NULL, exe_path, sizeof(exe_path) / sizeof(wchar_t)))
-        return NULL;
-    HANDLE file = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) return NULL;
-
-    LARGE_INTEGER file_size;
-    if (!GetFileSizeEx(file, &file_size) || file_size.QuadPart < FOOTER_SIZE) {
-        CloseHandle(file);
-        return NULL;
-    }
-    unsigned char footer[FOOTER_SIZE];
-    LARGE_INTEGER pos;
-    pos.QuadPart = file_size.QuadPart - FOOTER_SIZE;
-    SetFilePointerEx(file, pos, NULL, FILE_BEGIN);
-    DWORD read = 0;
-    if (!ReadFile(file, footer, FOOTER_SIZE, &read, NULL) || read != FOOTER_SIZE ||
-        memcmp(footer, FOOTER_MAGIC, strlen(FOOTER_MAGIC)) != 0) {
-        CloseHandle(file);
-        return NULL;
-    }
-    unsigned long long offset, size;
-    memcpy(&offset, footer + 20, 8);
-    memcpy(&size, footer + 28, 8);
-    if (offset + size > (unsigned long long)file_size.QuadPart || size == 0) {
-        CloseHandle(file);
-        return NULL;
-    }
-    unsigned char *buffer = (unsigned char *)malloc((size_t)size);
-    if (!buffer) {
-        CloseHandle(file);
-        return NULL;
-    }
-    pos.QuadPart = (LONGLONG)offset;
-    SetFilePointerEx(file, pos, NULL, FILE_BEGIN);
-    size_t remaining = (size_t)size;
-    unsigned char *cursor = buffer;
-    while (remaining > 0) {
-        DWORD chunk = remaining > (64u << 20) ? (64u << 20) : (DWORD)remaining;
-        if (!ReadFile(file, cursor, chunk, &read, NULL) || read == 0) {
-            free(buffer);
-            CloseHandle(file);
-            return NULL;
-        }
-        cursor += read;
-        remaining -= read;
-    }
-    CloseHandle(file);
+/* Le o ZIP embutido como recurso RCDATA deste .exe. O ponteiro
+   aponta para a memoria do proprio executavel (somente leitura);
+   quem chama NAO libera. */
+static const unsigned char *read_payload(size_t *out_size) {
+    HRSRC resource = FindResourceW(NULL,
+                                   MAKEINTRESOURCEW(PAYLOAD_RESOURCE_ID),
+                                   RT_RCDATA);
+    if (!resource) return NULL;
+    HGLOBAL loaded = LoadResource(NULL, resource);
+    if (!loaded) return NULL;
+    DWORD size = SizeofResource(NULL, resource);
+    const unsigned char *data =
+        (const unsigned char *)LockResource(loaded);
+    if (!data || size == 0) return NULL;
     *out_size = (size_t)size;
-    return buffer;
+    return data;
 }
 
 static BOOL extract_payload(const wchar_t *install_dir) {
     size_t payload_size = 0;
-    unsigned char *payload = read_payload(&payload_size);
+    const unsigned char *payload = read_payload(&payload_size);
     if (!payload) {
         show_error(L"Nao consegui ler o conteudo embutido neste executavel.\r\n"
                    L"Baixe o arquivo de novo e tente outra vez.");
@@ -211,7 +176,6 @@ static BOOL extract_payload(const wchar_t *install_dir) {
     mz_zip_archive zip;
     memset(&zip, 0, sizeof(zip));
     if (!mz_zip_reader_init_mem(&zip, payload, payload_size, 0)) {
-        free(payload);
         show_error(L"O conteudo embutido neste executavel esta corrompido.\r\n"
                    L"Baixe o arquivo de novo e tente outra vez.");
         return FALSE;
@@ -280,7 +244,6 @@ static BOOL extract_payload(const wchar_t *install_dir) {
         if (i % 25 == 0 || i + 1 == total) set_progress((int)i + 1, (int)total);
     }
     mz_zip_reader_end(&zip);
-    free(payload);
     if (!ok) {
         show_error(L"Nao consegui preparar os arquivos do aplicativo.\r\n"
                    L"Confira se ha espaco livre no disco e tente de novo.");
@@ -343,14 +306,14 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmd_line, int show)
                    L"%s\\BuscadorDeLegendas", exe_path);
     }
 
-    /* Processo do app com nome proprio (AcharLegenda.exe) para
-       aparecer como "Achar Legenda" no Gerenciador de Tarefas;
-       pythonw.exe embutido fica de reserva. */
-    wchar_t pythonw[MAX_PATH * 2], fallback[MAX_PATH * 2];
+    /* Processo do app: pythonw.exe ORIGINAL do Python embutido,
+       sem remendo. A copia renomeada das versoes antigas
+       (python\\AcharLegenda.exe) virou gatilho de antivirus
+       (Defender bloqueou o download da v1.2.8) e saiu na v1.3.0;
+       no Gerenciador de Tarefas aparece "Python". */
+    wchar_t pythonw[MAX_PATH * 2];
     wchar_t app_py[MAX_PATH * 2], app_dir[MAX_PATH * 2];
     _snwprintf(pythonw, sizeof(pythonw) / sizeof(wchar_t),
-               L"%s\\python\\AcharLegenda.exe", install_dir);
-    _snwprintf(fallback, sizeof(fallback) / sizeof(wchar_t),
                L"%s\\python\\pythonw.exe", install_dir);
     _snwprintf(app_py, sizeof(app_py) / sizeof(wchar_t),
                L"%s\\app\\app.py", install_dir);
@@ -364,30 +327,42 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmd_line, int show)
         if (g_window) DestroyWindow(g_window);
         if (!ok) return 1;
         write_marker(install_dir);
+        /* Tira executaveis que versoes antigas deixavam na pasta
+           (interpretador remendado, python.exe de console, venv):
+           instalacao mais comum para o antivirus. Se algum estiver
+           em uso, o app apaga na instalacao do menu. */
+        const wchar_t *legacy[] = {
+            L"python\\AcharLegenda.exe",
+            L"python\\python.exe",
+            L"python\\Lib\\venv\\scripts\\nt\\python.exe",
+            L"python\\Lib\\venv\\scripts\\nt\\pythonw.exe",
+        };
+        for (size_t i = 0; i < sizeof(legacy) / sizeof(legacy[0]); i++) {
+            wchar_t path[MAX_PATH * 2];
+            _snwprintf(path, sizeof(path) / sizeof(wchar_t), L"%s\\%s",
+                       install_dir, legacy[i]);
+            DeleteFileW(path);
+        }
     }
 
     /* Repassa os argumentos (ex.: caminho do video com espacos e
        acentos) usando a linha de comando Unicode e quoting correto. */
     (void)cmd_line;
 
-    /* Tenta o processo com nome bonito; se o Windows/antivirus
-       bloquear ele (aconteceu na v1.2.2), tenta de novo apos uma
-       pausa curta e depois usa o pythonw.exe de reserva, para o
-       aplicativo abrir de qualquer jeito. */
-    const wchar_t *candidates[3] = {pythonw, pythonw, fallback};
-    DWORD errors[3] = {0, 0, 0};
+    /* Abre o app pelo pythonw.exe original. Uma segunda tentativa
+       apos pausa curta cobre o antivirus escaneando o arquivo
+       recem-extraido. */
+    DWORD errors[2] = {0, 0};
     PROCESS_INFORMATION process = {0};
     BOOL started = FALSE;
-    for (int attempt = 0; attempt < 3 && !started; attempt++) {
-        if (attempt == 2 && wcscmp(candidates[2], candidates[0]) == 0)
-            break;
-        if (!file_exists(candidates[attempt])) {
+    for (int attempt = 0; attempt < 2 && !started; attempt++) {
+        if (!file_exists(pythonw)) {
             errors[attempt] = ERROR_FILE_NOT_FOUND;
             continue;
         }
         wchar_t command[MAX_PATH * 8];
         _snwprintf(command, sizeof(command) / sizeof(wchar_t),
-                   L"\"%s\" \"%s\"", candidates[attempt], app_py);
+                   L"\"%s\" \"%s\"", pythonw, app_py);
         int argc = 0;
         LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
         if (argv) {
@@ -400,7 +375,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmd_line, int show)
         STARTUPINFOW startup = {sizeof(startup)};
         memset(&process, 0, sizeof(process));
         started = CreateProcessW(NULL, command, NULL, NULL, FALSE,
-                                 CREATE_NO_WINDOW, NULL, app_dir,
+                                 0, NULL, app_dir,
                                  &startup, &process);
         if (!started) {
             errors[attempt] = GetLastError();
@@ -414,7 +389,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmd_line, int show)
                    L"O Windows bloqueou a abertura (codigos %lu e %lu).\r\n"
                    L"Confira se o antivirus nao bloqueou o Achar Legenda "
                    L"e tente abrir o executavel de novo.",
-                   (unsigned long)errors[0], (unsigned long)errors[2]);
+                   (unsigned long)errors[0], (unsigned long)errors[1]);
         show_error(message);
         return 1;
     }

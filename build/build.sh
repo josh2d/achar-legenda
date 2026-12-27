@@ -7,10 +7,10 @@ SRC="$HOME/workspace/baixador-app/exe-build"
 ZIG="$SRC/tools/ziglang/zig"
 BUILD="$ROOT/build"
 PAYLOAD="$BUILD/payload"
-OUT="$HOME/workspace/your_files/AcharLegenda.exe"
+OUT="${OUT:-$HOME/workspace/your_files/AcharLegenda.exe}"
 
 # DLL do submenu do Explorer (versionada; ver menu/menu.c).
-DLL_NAME="AcharLegendaMenu-1.2.8.dll"
+DLL_NAME="AcharLegendaMenu-1.3.7.dll"
 # Logo embutida na DLL (recurso 1) para o item do menu + no .exe.
 cp "$ROOT/app/icon.ico" "$BUILD/icon.ico"
 (cd "$BUILD" && "$ZIG" rc ../menu/menu.rc menu.res)
@@ -39,44 +39,32 @@ rm -rf "$PAYLOAD/python/Lib/site-packages" \
        "$PAYLOAD/python/tcl/tix8.4.3" \
        "$PAYLOAD/python/Scripts"
 rm -f "$PAYLOAD/python/DLLs/_test"*.pyd \
+      "$PAYLOAD/python/DLLs/_ctypes_test.pyd" \
       "$PAYLOAD/python/DLLs/_sqlite3.pyd" \
       "$PAYLOAD/python/DLLs/sqlite3.dll" \
       "$PAYLOAD/python/DLLs/_msi.pyd" \
       "$PAYLOAD/python/DLLs/_wmi.pyd" \
       "$PAYLOAD/python/tcl/"*.lib
 find "$PAYLOAD" -name "__pycache__" -type d -prune -exec rm -rf {} +
+# Executaveis que o app nao usa fora do pacote (v1.3.0, menos
+# gatilho de antivirus): python.exe de console e lancadores do
+# venv. So fica o pythonw.exe original, intacto.
+rm -f "$PAYLOAD/python/python.exe" \
+      "$PAYLOAD/python/Lib/venv/scripts/nt/python.exe" \
+      "$PAYLOAD/python/Lib/venv/scripts/nt/pythonw.exe"
 
-# Executavel do processo com nome/logo/descricao proprios (copia do
-# interpretador embutido com recursos trocados, como na v1.2.3 que o
-# Carlos aprovou; se o antivirus bloquear, o lancador/DLL caem para
-# o pythonw.exe de reserva). O pythonw.exe original e a licenca do
-# Python ficam no payload (reserva/avisos).
-python3 "$BUILD/make_process_exe.py" \
-    --source "$PAYLOAD/python/pythonw.exe" \
-    --icon "$BUILD/icon.ico" \
-    --out "$PAYLOAD/python/AcharLegenda.exe" \
-    --version 1.2.8
-echo "processo do app: AcharLegenda.exe ($(stat -c%s "$PAYLOAD/python/AcharLegenda.exe") bytes)"
-python3 - "$BUILD" "$PAYLOAD/python/AcharLegenda.exe" <<'PYEOF'
-import json, subprocess, sys
-info = json.loads(subprocess.check_output(
-    [sys.executable, sys.argv[1] + "/make_process_exe.py",
-     "--inspect", sys.argv[2]]))
-version = next(r for r in info["resources"] if r["type"] == 16)
-strings = version["strings"]
-assert strings["FileDescription"] == "Achar Legenda", strings
-assert strings["ProductName"] == "Achar Legenda", strings
-assert strings["OriginalFilename"] == "AcharLegenda.exe", strings
-assert strings["FileVersion"] == "1.2.8", strings
-assert version["fixed"]["file_version"] == "1.2.8.0", version
-group = next(r for r in info["resources"] if r["type"] == 14)
-assert group["icon_sizes"] == [16, 20, 24, 32, 40, 48, 64, 128, 256], group
-print("recursos do processo ok:", strings["FileDescription"],
-      strings["FileVersion"], "icones", group["icon_sizes"])
-PYEOF
+# SEM interpretador remendado (v1.3.0): ate a v1.2.9 o build gerava
+# python/AcharLegenda.exe (copia do pythonw com recursos trocados)
+# e o Defender bloqueou o download da v1.2.8 como "Cavalo de
+# Troia" (falso positivo). Agora so vai o pythonw.exe ORIGINAL,
+# byte a byte igual ao da distribuicao do Python embutido; no
+# Gerenciador de Tarefas aparece "Python" (Carlos aceitou).
+cmp "$SRC/payload/python/pythonw.exe" "$PAYLOAD/python/pythonw.exe" \
+    && echo "pythonw.exe original intacto (sem remendo)"
 
 # Confere o essencial no payload.
-test -f "$PAYLOAD/python/AcharLegenda.exe"
+test ! -e "$PAYLOAD/python/AcharLegenda.exe"
+test ! -e "$PAYLOAD/python/python.exe"
 test -f "$PAYLOAD/python/pythonw.exe"
 test -f "$PAYLOAD/python/LICENSE.txt"
 test -f "$PAYLOAD/python/DLLs/_tkinter.pyd"
@@ -98,24 +86,47 @@ print("payload.zip ok")
 PY
 
 cd "$BUILD"
+# payload.zip entra como recurso RCDATA (app.rc), dentro da secao
+# .rsrc do PE: NADA anexado depois do fim do executavel (overlay
+# era gatilho de antivirus). --build-id=none tira a secao
+# .buildid tipica de toolchain nao-Microsoft.
 "$ZIG" rc app.rc app.res 2>/dev/null || "$ZIG" rc /fo app.res app.rc
-"$ZIG" cc -target x86_64-windows-gnu -O2 -DUNICODE -D_UNICODE -Wl,--subsystem,windows \
-    -o launcher.exe launcher.c miniz.c app.res \
+mkdir -p "$(dirname "$OUT")"
+"$ZIG" cc -target x86_64-windows-gnu -O2 -DUNICODE -D_UNICODE \
+    -Wl,--subsystem,windows -Wl,--build-id=none \
+    -o "$OUT" launcher.c miniz.c app.res \
     -lcomctl32 -lshell32 -luser32 -lgdi32
-
-python3 - <<'PY'
-import os, struct
-launcher = open("launcher.exe", "rb").read()
-payload = open("payload.zip", "rb").read()
-offset = len(launcher)
-footer = b"BUSCADOR_LEGENDAS_V1" + struct.pack("<QQ", offset, len(payload)) + b"\0" * 4
-assert len(footer) == 40
-out = os.path.expanduser("~/workspace/your_files/AcharLegenda.exe")
-os.makedirs(os.path.dirname(out), exist_ok=True)
-with open(out, "wb") as f:
-    f.write(launcher)
-    f.write(payload)
-    f.write(footer)
-print("exe:", out, os.path.getsize(out), "bytes")
-PY
+echo "exe: $OUT ($(stat -c%s "$OUT") bytes)"
 sha256sum "$OUT"
+
+# Confere a estrutura do PE final: sem overlay, com manifesto,
+# versao e o payload como recurso.
+python3 - "$OUT" <<'PYEOF'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+pe = struct.unpack_from("<I", d, 0x3c)[0]
+nsec = struct.unpack_from("<H", d, pe + 6)[0]
+opt = pe + 24
+magic = struct.unpack_from("<H", d, opt)[0]
+dd = opt + (112 if magic == 0x20b else 96)
+rsrc_rva, rsrc_size = struct.unpack_from("<II", d, dd + 2 * 8)
+cert = struct.unpack_from("<II", d, dd + 4 * 8)
+secs = []
+for i in range(nsec):
+    o = opt + struct.unpack_from("<H", d, pe + 20)[0] + i * 40
+    name = d[o:o + 8].rstrip(b"\0").decode()
+    raw, ptr = struct.unpack_from("<II", d, o + 16)
+    vsize, vaddr = struct.unpack_from("<II", d, o + 8)
+    secs.append((name, ptr, raw, vaddr, vsize))
+end = max(ptr + raw for _n, ptr, raw, _v, _s in secs)
+overlay = len(d) - end
+print("secoes:", [n for n, *_ in secs])
+print("overlay:", overlay, "bytes; .rsrc:", rsrc_size,
+      "bytes; certificado:", cert)
+assert overlay == 0, "overlay presente!"
+assert rsrc_size > 10_000_000, "payload nao esta no .rsrc"
+assert b"asInvoker" in d, "manifesto sem asInvoker"
+assert "Achar Legenda".encode("utf-16le") in d
+assert "1.3.7".encode("utf-16le") in d
+print("PE ok: sem overlay, payload no recurso, manifesto presente")
+PYEOF

@@ -18,8 +18,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
-VERSION = "1.2.8"
+VERSION = "1.3.7"
 APP_NAME = "Achar Legenda"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -36,6 +37,18 @@ def launch_mode(args):
     da temporada, para baixar as legendas de vários vídeos de uma vez.
     """
     args = list(args or [])
+    if "--extrair-faixa" in args:
+        idx = args.index("--extrair-faixa")
+        video = args[idx + 1] if idx + 1 < len(args) else None
+        try:
+            track = int(args[idx + 2])
+        except (IndexError, ValueError):
+            track = None
+        return ("extrair-faixa", (video, track))
+    if "--extrair" in args:
+        idx = args.index("--extrair")
+        video = args[idx + 1] if idx + 1 < len(args) else None
+        return ("extrair", video)
     if "--pasta" in args:
         idx = args.index("--pasta")
         folder = args[idx + 1] if idx + 1 < len(args) else None
@@ -62,12 +75,17 @@ SUBTITLE_EXTS = {".srt", ".ass", ".ssa", ".vtt", ".sub"}
 MENU_CLSID = "{7B3F2A91-4C6D-4E8A-9F21-5A8C3D6E1B47}"
 MENU_DLL_NAME = "AcharLegendaMenu-%s.dll" % VERSION
 MENU_LABEL = "Achar legenda"
-# Executável do processo do app (cópia do interpretador embutido com
-# nome/logo/descrição próprios, gerada no build): é ele que busca,
-# baixa e abre a janela, e aparece como "Achar Legenda" no
-# Gerenciador de Tarefas. O pythonw.exe original fica de reserva.
-PROCESS_EXE_NAME = "AcharLegenda.exe"
-FALLBACK_EXE_NAME = "pythonw.exe"
+# Executável do processo do app: o pythonw.exe ORIGINAL do Python
+# embutido, sem remendo nenhum. Até a v1.2.9 havia uma cópia
+# renomeada com recursos trocados ("Achar Legenda" no Gerenciador
+# de Tarefas); o Windows Defender passou a bloquear o download
+# como "Cavalo de Tróia" (falso positivo), e executável remendado
+# é gatilho clássico de antivírus. Carlos aceitou aparecer
+# "Python" no Gerenciador de Tarefas.
+PROCESS_EXE_NAME = "pythonw.exe"
+# Nome da cópia remendada das versões até a v1.2.9: a atualização
+# apaga esse arquivo da pasta instalada.
+LEGACY_PROCESS_EXE_NAME = "AcharLegenda.exe"
 MENU_HANDLER_NAME = "AcharLegenda"
 OLD_MENU_HANDLER_NAME = "BuscadorDeLegendas"  # v1.1.0 e anteriores
 SIMPLE_MENU_KEY = "AcharLegenda"
@@ -79,29 +97,73 @@ FOLDER_MENU_KEYS = [
     % SIMPLE_MENU_KEY,
 ]
 OLD_SIMPLE_MENU_KEY = "BuscadorDeLegendas"
-SUBMENU_CACHE_TTL = 30 * 60  # segundos
-# v9 (v1.2.8): cache gravado por versão anterior não é
-# reaproveitado (a DLL lê o arquivo direto, sem conferir a versão
-# dentro do JSON). A DLL usa o mesmo marcador no nome do arquivo.
-SUBMENU_CACHE_VERSION = "v9"
+SUBMENU_CACHE_TTL = 30 * 60  # sucesso: 30 min
+# "Não achei" vale pouco: uma correção/atualização ou uma fonte que
+# voltou não pode ficar escondida atrás de um vazio velho.
+SUBMENU_CACHE_EMPTY_TTL = 3 * 60  # segundos
+# Erro/timeout NÃO vale nada: abrir a caixinha de novo busca de novo.
+# (Era o defeito da v1.2.8: um erro gravado prendia a caixinha em
+# "Não consegui buscar agora" por 30 min, mesmo com a janela
+# completa achando as legendas.)
+SUBMENU_CACHE_ERROR_TTL = 0
+# v17 CONGELADO desde a v1.3.6 (v1.3.7): o nome do cache NÃO muda
+# mais a cada versão. Era o defeito provável no PC do Carlos: ao
+# atualizar, o Explorer continua com a DLL ANTIGA carregada na
+# memória (ela só sai reiniciando o Explorer/logando de novo), e a
+# DLL antiga esperava o cache com o marcador da versão dela
+# (faixas-v16-...) enquanto o helper novo gravava outro nome
+# (faixas-v17-...) — a caixinha esperava um arquivo que nunca
+# chegava, em TODOS os MKVs, enquanto a janela completa funcionava.
+# Agora o marcador fica estável e o helper grava o mesmo resultado
+# também nos nomes das versões recentes (CACHE_ALIAS_VERSIONS),
+# para a DLL de qualquer versão recente achar o cache.
+SUBMENU_CACHE_VERSION = "v17"
+CACHE_ALIAS_VERSIONS = ("v14", "v15", "v16", "v17")
 SUBMENU_MAX_ITEMS = 10
 SUBMENU_LABEL_MAX = 90
 
 
-def process_exe_path(install_dir, exists=os.path.isfile):
-    """Caminho do executável do processo dentro da pasta instalada.
+def process_exe_path(install_dir, exists=None):
+    """Caminho do executável do processo: pythonw.exe original."""
+    return os.path.join(install_dir, "python", PROCESS_EXE_NAME)
 
-    Prefere o AcharLegenda.exe (nome bonito no Gerenciador de
-    Tarefas); se ele faltar (instalação antiga/corrompida), usa o
-    pythonw.exe embutido de reserva.
+
+def cleanup_legacy_files(install_dir):
+    """Apaga executáveis que as versões antigas deixavam na pasta.
+
+    Até a v1.2.9 o payload trazia a cópia remendada do interpretador
+    (python/AcharLegenda.exe), o python.exe de console e os
+    lançadores do venv — nenhum é usado. Tirar esses executáveis
+    da pasta instalada deixa a instalação mais comum/transparente
+    para o antivírus. Config, chaves e cache não são tocados.
+    Retorna a lista de caminhos apagados.
     """
-    preferred = os.path.join(install_dir, "python", PROCESS_EXE_NAME)
-    if exists(preferred):
-        return preferred
-    fallback = os.path.join(install_dir, "python", FALLBACK_EXE_NAME)
-    if exists(fallback):
-        return fallback
-    return preferred
+    targets = [
+        os.path.join(install_dir, "python", LEGACY_PROCESS_EXE_NAME),
+        os.path.join(install_dir, "python", "python.exe"),
+        os.path.join(install_dir, "python", "Lib", "venv", "scripts",
+                     "nt", "python.exe"),
+        os.path.join(install_dir, "python", "Lib", "venv", "scripts",
+                     "nt", "pythonw.exe"),
+    ]
+    # Restos ".antigo-*" de atualizações com arquivo em uso.
+    for sub in ("app", "python"):
+        folder = os.path.join(install_dir, sub)
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            names = []
+        for name in names:
+            if ".antigo-" in name:
+                targets.append(os.path.join(folder, name))
+    removed = []
+    for path in targets:
+        try:
+            os.unlink(path)
+            removed.append(path)
+        except OSError:
+            pass
+    return removed
 
 LANGUAGES = {
     "pt-BR": {"label": "Português (Brasil)", "os_legacy": "pob",
@@ -634,7 +696,39 @@ def score_result(result, parsed, lang, match=None):
         score += min(15, int(result.get("downloads") or 0) // 5000)
     except (TypeError, ValueError):
         pass
+    # Avaliação só desempata entre legendas parecidas (máx. 10
+    # pontos): nunca passa na frente da igual ao arquivo/hash.
+    rating = rating_value(result)
+    if rating is not None:
+        score += int(round(rating * 2))
     return score
+
+
+def rating_value(result):
+    """Avaliação da legenda em escala de 0 a 5, ou None.
+
+    O OpenSubtitles (legado e API oficial) avalia de 0 a 10;
+    0/ausente quer dizer "ninguém avaliou" — não é nota zero e
+    não vira estrela. As outras fontes automáticas não trazem
+    avaliação, então devolvem None (nada é inventado).
+    """
+    try:
+        value = float(str(result.get("rating")).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    if value <= 0:
+        return None
+    if value > 5:  # escala 0-10 do OpenSubtitles
+        value = value / 2.0
+    return min(5.0, value)
+
+
+def rating_label(result):
+    """'★ 4,8' quando a fonte avaliou; '' quando não avaliou."""
+    value = rating_value(result)
+    if value is None:
+        return ""
+    return "★ " + ("%.1f" % value).replace(".", ",")
 
 
 def moviehash(path):
@@ -1357,7 +1451,7 @@ def _search_jobs(parsed, lang, config, video_path, hash_info=None):
 
 
 def search_all(parsed, lang, config=None, video_path=None, log=None,
-               parallel=False, overall_timeout=17):
+               parallel=False, overall_timeout=25, max_workers=16):
     """Busca nas fontes automáticas/com chave. Retorna ordenado.
 
     Busca pelo nome literal do arquivo E pelo título/ano/episódio:
@@ -1411,7 +1505,7 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
 
     if parallel and len(jobs) > 1:
         executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=min(len(jobs), 16))
+            max_workers=min(len(jobs), max(1, max_workers)))
         futures = {executor.submit(run_one, job): job[0] for job in jobs}
         try:
             for future in concurrent.futures.as_completed(
@@ -1534,8 +1628,29 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
         downloads = max(current.get("downloads") or 0,
                         r.get("downloads") or 0) or None
         winner = r if _rank(r) > _rank(current) else current
+        # Guarda os OUTROS jeitos de baixar a MESMA legenda: se o
+        # caminho principal falhar (ex.: API oficial com chave
+        # recusando por limite, erro 403), o download tenta o
+        # alternativo sozinho em vez de mandar o usuário tentar
+        # outra legenda. Era o defeito do print do Carlos: a
+        # legenda vinda sem chave perdia para a com chave e o
+        # caminho que funcionava era descartado.
+        loser = current if winner is r else r
+        alts = []
+        for cand in [loser.get("download")] + \
+                list(loser.get("download_alt") or []) + \
+                list(winner.get("download_alt") or []):
+            if cand and cand != winner.get("download") \
+                    and cand not in alts:
+                alts.append(cand)
+        if alts:
+            winner["download_alt"] = alts
         winner["found_by"] = found_by
         winner["downloads"] = downloads
+        ratings = [x for x in (rating_value(current), rating_value(r))
+                   if x is not None]
+        if ratings:
+            winner["rating"] = max(ratings) * 2  # volta p/ escala 0-10
         if current.get("hash_match") or r.get("hash_match"):
             winner["hash_match"] = True
             winner["exact_match"] = True
@@ -1562,7 +1677,9 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
         key=lambda r: (-int(bool(r.get("hash_match"))),
                        -int(bool(r.get("exact_match"))),
                        -int(r.get("match_level") or 0),
-                       -r["score"], -(r.get("downloads") or 0)))
+                       -r["score"],
+                       -(rating_value(r) or 0),
+                       -(r.get("downloads") or 0)))
     if log and ordered and ordered[0].get("hash_match"):
         pass  # já avisado no log da impressão digital
     elif log and stem and has_edition:
@@ -1585,10 +1702,136 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
     return ordered, errors
 
 
-def download_result(result, config=None):
-    """Baixa a legenda e devolve (extensão, bytes, nome_interno)."""
-    config = config or {}
-    dl = result.get("download") or {}
+# Janela completa em PT-BR: inglês só no fim da lista (pedido do
+# Carlos). A caixinha do submenu e o lote da pasta continuam só
+# em português; isto vale só para a janela completa.
+FULL_WINDOW_MAX_PT = 30
+FULL_WINDOW_MAX_EN = 20
+FULL_WINDOW_MAX_TOTAL = 50
+
+
+def combine_full_window_results(pt_results, en_results):
+    """PT-BR primeiro, inglês por último — sem exceção.
+
+    Nem a legenda em inglês igualzinha ao arquivo (ou reconhecida
+    pela impressão digital) passa na frente de uma PT-BR: os
+    importantes são os PT-BR. Dentro de cada idioma a ordem da
+    busca é preservada (igual ao arquivo e ★ continuam valendo).
+    Duplicatas dentro do mesmo idioma são removidas e a lista tem
+    teto sensato para a janela não virar bagunça.
+    """
+    def clean(results, lang, limit):
+        out, seen = [], set()
+        for r in results or []:
+            if (r.get("lang") or lang) != lang:
+                continue
+            key = (r.get("source"),
+                   tuple(_release_tokens(r.get("release") or
+                                         r.get("file_name"))),
+                   str(r.get("subtitle_id") or ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(r)
+            if len(out) >= limit:
+                break
+        return out
+
+    pt = clean(pt_results, "pt-BR", FULL_WINDOW_MAX_PT)
+    en = clean(en_results, "en",
+               min(FULL_WINDOW_MAX_EN,
+                   FULL_WINDOW_MAX_TOTAL - len(pt)))
+    return pt + en
+
+
+def search_full_window(parsed, lang, config=None, video_path=None,
+                       log=None, parallel=True, overall_timeout=25,
+                       search_fn=None):
+    """Busca da janela completa.
+
+    Em Português (Brasil), busca também em inglês — em paralelo,
+    com a mesma cascata (impressão digital → nome completo →
+    título+edição → título+episódio) — e lista o inglês sempre
+    depois de todas as PT-BR. Falha/demora do inglês não esconde
+    nem atrasa o resultado PT-BR além do teto overall_timeout.
+    Em outro idioma escolhido, comportamento de sempre, sem
+    forçar inglês no fim.
+    """
+    search = search_fn or search_all
+    if lang != "pt-BR":
+        return search(parsed, lang, config, video_path=video_path,
+                      log=log, parallel=parallel,
+                      overall_timeout=overall_timeout)
+    if log:
+        log("Na janela completa também listo as legendas em inglês, "
+            "sempre depois das em português.")
+    en_log = (lambda msg: log("Inglês: %s" % msg)) if log else None
+    deadline = time.time() + overall_timeout
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    pt_future = executor.submit(
+        search, parsed, "pt-BR", config, video_path=video_path,
+        log=log, parallel=parallel,
+        overall_timeout=overall_timeout, max_workers=8)
+    en_future = executor.submit(
+        search, parsed, "en", config, video_path=video_path,
+        log=en_log, parallel=parallel,
+        overall_timeout=overall_timeout, max_workers=8)
+    try:
+        pt_results, pt_errors = pt_future.result(
+            timeout=max(1, deadline - time.time()))
+    except Exception as e:
+        pt_results, pt_errors = [], SearchErrors({"português": str(e)})
+        pt_errors.total_failure = True
+    en_results = []
+    try:
+        en_results, _en_errors = en_future.result(
+            timeout=max(0, deadline - time.time()))
+    except Exception:
+        en_results = []
+        if log:
+            log("Não consegui buscar as legendas em inglês agora; "
+                "mostrando as em português.")
+    executor.shutdown(wait=False, cancel_futures=True)
+    combined = combine_full_window_results(pt_results, en_results)
+    pt_count = sum(1 for r in combined if r.get("lang") == "pt-BR")
+    en_count = len(combined) - pt_count
+    if log:
+        log("Achei %d em português e %d em inglês; as em inglês "
+            "ficam no fim da lista." % (pt_count, en_count))
+    errors = pt_errors
+    if combined and getattr(errors, "total_failure", False):
+        # Achou (nem que seja só em inglês): não é falha total.
+        errors.total_failure = False
+        errors.all_timeout = False
+    return combined, errors
+
+
+def _download_attempts(result):
+    """Jeitos de baixar esta legenda, em ordem de tentativa.
+
+    O principal, os alternativos guardados na deduplicação e, para
+    legenda só da API oficial, o download sem chave montado pelo
+    ID do arquivo (dl.opensubtitles.org/en/download/file/<id>,
+    conferido ao vivo). Assim, se a API com chave recusar por
+    limite/login (403), a mesma legenda ainda baixa pelo outro
+    caminho, sem o usuário precisar escolher outra.
+    """
+    attempts = []
+    for cand in [result.get("download")] + \
+            list(result.get("download_alt") or []):
+        if cand and cand not in attempts:
+            attempts.append(cand)
+    for cand in list(attempts):
+        if cand.get("kind") == "os_api" and cand.get("file_id"):
+            legacy = {"kind": "url",
+                      "url": "https://dl.opensubtitles.org/en/"
+                             "download/file/%s" % cand["file_id"]}
+            if legacy not in attempts:
+                attempts.append(legacy)
+    return attempts
+
+
+def _download_once(result, dl, config):
     kind = dl.get("kind")
     if kind == "os_api":
         headers = {"Api-Key": config.get("opensubtitles_key", ""),
@@ -1605,9 +1848,12 @@ def download_result(result, config=None):
                 info = json.loads(resp.read().decode("utf-8", "replace"))
         except Exception as e:
             raise SourceError(
-                "o OpenSubtitles não liberou o download (%s); "
-                "confira a chave/limite nas Configurações"
-                % _friendly_http_error(e))
+                "o OpenSubtitles recusou o download com a chave "
+                "(%s)" % _friendly_http_error(e))
+        if not info.get("link"):
+            raise SourceError(
+                "o OpenSubtitles não liberou o download com a chave "
+                "(limite de downloads do dia ou login)")
         data, _, _ = http_get(info["link"])
     elif kind == "subdl":
         url = dl.get("url") or ""
@@ -1626,11 +1872,55 @@ def download_result(result, config=None):
         headers = {}
         if dl.get("referer"):
             headers["Referer"] = dl["referer"]
-        data, _, _ = http_get(dl["url"], headers)
+        try:
+            data, _, _ = http_get(dl["url"], headers)
+        except SourceError as e:
+            # O OpenSubtitles às vezes responde 401/429 por limite
+            # momentâneo e libera segundos depois: tenta mais uma
+            # vez antes de mostrar erro para o usuário.
+            if not any(code in str(e)
+                       for code in ("401", "429", "503")):
+                raise
+            time.sleep(2)
+            data, _, _ = http_get(dl["url"], headers)
     else:
         raise SourceError("Esta legenda só pode ser baixada no site.")
-    return extract_subtitle(data, result.get("season"),
-                            result.get("episode"))
+    ext, data, inner = extract_subtitle(
+        data, result.get("season"), result.get("episode"))
+    text = decode_subtitle_text(data)
+    if "-->" not in text and "[Script Info]" not in text \
+            and "WEBVTT" not in text[:100]:
+        # Veio página de erro disfarçada: não é a legenda. Falha
+        # aqui para o próximo caminho de download ser tentado.
+        raise SourceError("o site mandou um arquivo que não é legenda")
+    return ext, data, inner
+
+
+def download_result(result, config=None):
+    """Baixa a legenda e devolve (extensão, bytes, nome_interno).
+
+    Se o caminho principal falhar (403/401/429/limite), tenta os
+    outros jeitos de baixar a MESMA legenda antes de mostrar erro.
+    """
+    config = config or {}
+    attempts = _download_attempts(result)
+    if not attempts:
+        raise SourceError("Esta legenda só pode ser baixada no site.")
+    errors = []
+    for dl in attempts:
+        try:
+            return _download_once(result, dl, config)
+        except Exception as e:
+            errors.append(str(e))
+    if any("OpenSubtitles" in e for e in errors):
+        raise SourceError(
+            "o OpenSubtitles recusou o download desta legenda "
+            "(limite de downloads do dia ou login). Tente outra "
+            "legenda da lista, de outra fonte, espere um pouco, ou "
+            "confira no opensubtitles.com, no seu consumer, se o "
+            "\"Allow anonymous\" está ativado")
+    raise SourceError(errors[-1] if errors else
+                      "não consegui baixar esta legenda")
 
 
 # ------------------------------------------- pasta / temporada (lote) ----
@@ -1813,7 +2103,8 @@ def _fnv1a64(data):
     return h
 
 
-def submenu_cache_filename(video_path, lang="pt-BR"):
+def submenu_cache_filename(video_path, lang="pt-BR",
+                           cache_version=None):
     """Nome do cache do submenu para este vídeo+idioma.
 
     A DLL (C) reproduz este cálculo: FNV-1a dos bytes UTF-8 de
@@ -1822,10 +2113,10 @@ def submenu_cache_filename(video_path, lang="pt-BR"):
     busca pelo nome literal do arquivo), para o resultado guardado
     por uma versão antiga nunca ser reaproveitado.
     """
+    version = cache_version or SUBMENU_CACHE_VERSION
     key = ("%s|%s|cache-%s" % (video_path, lang,
-                               SUBMENU_CACHE_VERSION)).encode("utf-8")
-    return "submenu-%s-%016x.json" % (SUBMENU_CACHE_VERSION,
-                                      _fnv1a64(key))
+                               version)).encode("utf-8")
+    return "submenu-%s-%016x.json" % (version, _fnv1a64(key))
 
 
 def submenu_cache_path(cache_dir, video_path, lang="pt-BR"):
@@ -1834,7 +2125,11 @@ def submenu_cache_path(cache_dir, video_path, lang="pt-BR"):
 
 
 def submenu_label(result):
-    """Rótulo curto do item do submenu: ★★★ Fonte — release…
+    """Rótulo curto do item do submenu: ★★★ Fonte — release… ★ 4,8
+
+    As primeiras estrelas dizem o quanto combina com o arquivo; a
+    última, com número, é a avaliação da legenda na fonte (só
+    quando a fonte avaliou de verdade).
 
     Truncado em ~90 caracteres e com & escapado como && (no menu do
     Windows, & sozinho vira atalho de teclado e some do texto).
@@ -1852,9 +2147,13 @@ def submenu_label(result):
                      str(result.get("release") or
                          result.get("file_name") or "")).strip()
     label = "%s %s — %s" % (stars, result.get("source") or "?", release)
-    if len(label) > SUBMENU_LABEL_MAX:
-        label = label[:SUBMENU_LABEL_MAX - 1].rstrip() + "…"
-    return label.replace("&", "&&")
+    rating = rating_label(result)
+    suffix = ("  " + rating) if rating else ""
+    # A avaliação fica no fim e nunca é cortada: quem encolhe é o
+    # nome da release.
+    if len(label) + len(suffix) > SUBMENU_LABEL_MAX:
+        label = label[:SUBMENU_LABEL_MAX - len(suffix) - 1].rstrip() + "…"
+    return (label + suffix).replace("&", "&&")
 
 
 def build_submenu_payload(video_path, lang, results, errors=None,
@@ -1865,18 +2164,20 @@ def build_submenu_payload(video_path, lang, results, errors=None,
         item = dict(result)
         item["label"] = submenu_label(result)
         items.append(item)
+    status = ("ok" if items
+              else "timeout" if getattr(errors, "all_timeout", False)
+              else "error" if getattr(errors, "total_failure", False)
+              else "empty")
+    ttl = (SUBMENU_CACHE_TTL if status == "ok"
+           else SUBMENU_CACHE_EMPTY_TTL if status == "empty"
+           else SUBMENU_CACHE_ERROR_TTL)
     return {
         "version": VERSION,
         "video": video_path,
         "lang": lang,
         "created_at": now,
-        "expires_at": now + SUBMENU_CACHE_TTL,
-        "status": ("ok" if items
-                   else "timeout" if getattr(errors, "all_timeout",
-                                             False)
-                   else "error" if getattr(errors, "total_failure",
-                                           False)
-                   else "empty"),
+        "expires_at": now + ttl,
+        "status": status,
         "items": items,
         "errors": errors or {},
         "log": log_messages or [],
@@ -1905,17 +2206,115 @@ def read_submenu_cache(cache_path):
 
 
 def submenu_cache_fresh(payload, now=None):
+    """Cache reaproveitável? Depende do status, não só do relógio.
+
+    Sucesso vale 30 min; "não achei" vale 3 min; erro/timeout
+    nunca é reaproveitado — a próxima abertura da caixinha busca
+    de novo e se recupera sozinha.
+    """
     if not payload:
         return False
+    status = payload.get("status")
+    if status not in ("ok", "empty"):
+        return False
     now = time.time() if now is None else now
+    ttl = (SUBMENU_CACHE_TTL if status == "ok"
+           else SUBMENU_CACHE_EMPTY_TTL)
     try:
-        return float(payload.get("expires_at") or 0) > now
+        created = float(payload.get("created_at") or 0)
+        expires = float(payload.get("expires_at") or 0)
     except (TypeError, ValueError):
         return False
+    # Confere pela idade também: payload velho com expires_at
+    # generoso (gravado por versão anterior) não volta a valer.
+    return expires > now and created > 0 and (now - created) <= ttl
+
+
+def diagnostic_path(cache_dir):
+    """diagnostico.txt na pasta do app (ao lado da pasta cache)."""
+    if not cache_dir:
+        return None
+    folder = os.path.dirname(os.path.abspath(cache_dir)) \
+        if os.path.basename(os.path.abspath(cache_dir)) == "cache" \
+        else os.path.abspath(cache_dir)
+    return os.path.join(folder, "diagnostico.txt")
+
+
+def write_diagnostic(cache_dir, message):
+    """Registro simples p/ Carlos mandar se a caixinha falhar.
+
+    Uma linha por etapa (data, versão, arquivo, resultado, erro
+    exato, tempos). Nunca grava chave nem conteúdo do vídeo e
+    nunca levanta: diagnóstico não pode quebrar o helper.
+    Tamanho limitado (corta o começo quando passa de 256 KB).
+    """
+    path = diagnostic_path(cache_dir)
+    if not path:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        line = "[%s] v%s %s\n" % (stamp, VERSION,
+                                   str(message)[:600])
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line)
+        if os.path.getsize(path) > 256 * 1024:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                tail = f.read()[-128 * 1024:]
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(tail)
+    except Exception:
+        pass
+
+
+def write_cache_aliases(cache_dir, kind, video_path, payload,
+                        lang="pt-BR"):
+    """Grava o payload nos nomes de cache das versões recentes.
+
+    A DLL que o Explorer já tinha carregada antes da atualização
+    espera o nome da versão dela; gravando em todos os nomes
+    recentes, qualquer DLL recente acha o resultado do helper
+    novo sem precisar reiniciar o Explorer.
+    """
+    if not cache_dir:
+        return
+    for version in CACHE_ALIAS_VERSIONS:
+        if kind == "faixas":
+            name = embedded_cache_filename(video_path, version)
+        else:
+            name = submenu_cache_filename(video_path, lang, version)
+        try:
+            write_submenu_cache(os.path.join(cache_dir, name), payload)
+        except OSError:
+            pass
+
+
+def clear_submenu_cache(cache_dir):
+    """Apaga os caches da caixinha (sem tocar config/chaves).
+
+    Chamado ao instalar/atualizar: a caixinha nunca mostra
+    resultado — nem erro — gravado pela versão anterior.
+    Devolve quantos arquivos saíram.
+    """
+    removed = 0
+    try:
+        names = os.listdir(cache_dir)
+    except OSError:
+        return 0
+    for name in names:
+        if (name.startswith("submenu-")
+                or name.startswith("faixas-")) and (
+                name.endswith(".json") or ".json." in name):
+            try:
+                os.unlink(os.path.join(cache_dir, name))
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 def submenu_search(video_path, lang="pt-BR", config=None, cache_dir=None,
-                   force=False, overall_timeout=17, search_fn=None):
+                   force=False, overall_timeout=25, search_fn=None):
     """Helper do submenu: busca (paralelo) e grava o cache JSON.
 
     Retorna (payload, veio_do_cache, segundos). Nunca levanta: em
@@ -1930,12 +2329,15 @@ def submenu_search(video_path, lang="pt-BR", config=None, cache_dir=None,
                 payload.get("video") == video_path:
             return payload, True, time.time() - started
     # Se outro helper já está buscando o mesmo vídeo, espera ele.
+    # Lock mais velho que o teto da busca é de helper morto: ignora
+    # e busca, sem ficar preso esperando quem já morreu.
     lock_path = cache_path + ".lock"
     try:
         lock_age = time.time() - os.path.getmtime(lock_path)
     except OSError:
         lock_age = None
-    if lock_age is not None and lock_age < 30 and not force:
+    if lock_age is not None and lock_age < overall_timeout + 5 \
+            and not force:
         deadline = time.time() + overall_timeout + 3
         while time.time() < deadline:
             time.sleep(0.2)
@@ -1964,6 +2366,7 @@ def submenu_search(video_path, lang="pt-BR", config=None, cache_dir=None,
         payload = build_submenu_payload(video_path, lang, [], {},
                                         log_messages)
         payload["status"] = "error"
+        payload["expires_at"] = payload["created_at"]  # não reaproveita
         payload["error"] = str(e)[:200]
     finally:
         try:
@@ -1971,11 +2374,1084 @@ def submenu_search(video_path, lang="pt-BR", config=None, cache_dir=None,
         except OSError:
             pass
     payload["elapsed_ms"] = int((time.time() - started) * 1000)
-    try:
-        write_submenu_cache(cache_path, payload)
-    except OSError:
-        pass
+    write_cache_aliases(cache_dir, "submenu", video_path, payload,
+                        lang=lang)
+    write_diagnostic(
+        cache_dir,
+        "busca caixinha: arquivo=%r status=%s itens=%d tempo=%dms"
+        % (video_path, payload.get("status"),
+           len(payload.get("items") or []), payload["elapsed_ms"]))
     return payload, False, time.time() - started
+
+
+
+# ------------------------------------------- legenda embutida (MKV) --
+# Leitor Matroska (EBML) em Python puro, só para extrair a legenda
+# em português embutida num .mkv (pedido do Carlos, estilo
+# gMKVExtractGUI, mas sem depender de MKVToolNix/FFmpeg no PC dele).
+# Lê em streaming/seek: nunca carrega o filme inteiro na memória,
+# só os blocos da faixa de legenda escolhida.
+
+EXTRACT_MENU_KEY = "AcharLegendaExtrair"
+EXTRACT_MENU_LABEL = "Extrair legenda embutida"
+
+_MKV_TEXT_CODECS = {"S_TEXT/UTF8", "S_TEXT/ASS", "S_TEXT/SSA",
+                    "S_TEXT/WEBVTT"}
+_MKV_IMAGE_CODECS = {"S_HDMV/PGS", "S_VOBSUB", "S_DVBSUB",
+                     "S_HDMV/TEXTST"}
+# IDs EBML (como inteiros, já com o bit marcador).
+_EBML_ID = 0x1A45DFA3
+_SEGMENT_ID = 0x18538067
+_SEEKHEAD_ID = 0x114D9B74
+_INFO_ID = 0x1549A966
+_TIMESTAMP_SCALE_ID = 0x2AD7B1
+_TRACKS_ID = 0x1654AE6B
+_TRACK_ENTRY_ID = 0xAE
+_CLUSTER_ID = 0x1F43B675
+_CUES_ID = 0x1C53BB6B
+_TAGS_ID = 0x1254C367
+_CHAPTERS_ID = 0x1043A770
+_ATTACHMENTS_ID = 0x1941A469
+_SEGMENT_LEVEL_IDS = {_SEEKHEAD_ID, _INFO_ID, _TRACKS_ID, _CLUSTER_ID,
+                      _CUES_ID, _TAGS_ID, _CHAPTERS_ID,
+                      _ATTACHMENTS_ID}
+
+
+class MkvExtractError(Exception):
+    """Erro simples, em português, ao extrair legenda do MKV."""
+
+    def __init__(self, message, kind="erro"):
+        super().__init__(message)
+        self.kind = kind
+
+
+def _ebml_read_id(f):
+    first = f.read(1)
+    if not first:
+        return None
+    b0 = first[0]
+    if b0 == 0:
+        raise MkvExtractError(
+            "Este arquivo não parece um MKV válido.", "invalido")
+    length = 1
+    mask = 0x80
+    while length <= 4 and not (b0 & mask):
+        length += 1
+        mask >>= 1
+    if length > 4:
+        raise MkvExtractError(
+            "Este arquivo não parece um MKV válido.", "invalido")
+    rest = f.read(length - 1)
+    if len(rest) != length - 1:
+        raise MkvExtractError(
+            "Este MKV parece cortado/incompleto.", "invalido")
+    return int.from_bytes(first + rest, "big")
+
+
+def _ebml_read_size(f):
+    """Tamanho EBML; None = tamanho desconhecido (até o pai acabar)."""
+    first = f.read(1)
+    if not first:
+        raise MkvExtractError(
+            "Este MKV parece cortado/incompleto.", "invalido")
+    b0 = first[0]
+    if b0 == 0:
+        raise MkvExtractError(
+            "Este arquivo não parece um MKV válido.", "invalido")
+    length = 1
+    mask = 0x80
+    while length <= 8 and not (b0 & mask):
+        length += 1
+        mask >>= 1
+    if length > 8:
+        raise MkvExtractError(
+            "Este arquivo não parece um MKV válido.", "invalido")
+    rest = f.read(length - 1)
+    if len(rest) != length - 1:
+        raise MkvExtractError(
+            "Este MKV parece cortado/incompleto.", "invalido")
+    value = b0 & (mask - 1)
+    for byte in rest:
+        value = (value << 8) | byte
+    if value == (1 << (7 * length)) - 1:
+        return None  # desconhecido
+    return value
+
+
+def _ebml_read_element(f, end):
+    """(id, início_dos_dados, fim) ou None se acabou o pai."""
+    pos = f.tell()
+    if pos >= end:
+        return None
+    elem_id = _ebml_read_id(f)
+    if elem_id is None:
+        return None
+    size = _ebml_read_size(f)
+    data_start = f.tell()
+    elem_end = end if size is None else min(end, data_start + size)
+    return elem_id, data_start, elem_end
+
+
+def _ebml_uint(f, start, end):
+    f.seek(start)
+    data = f.read(max(0, end - start))
+    return int.from_bytes(data, "big") if data else 0
+
+
+def _ebml_text(f, start, end):
+    f.seek(start)
+    return f.read(max(0, end - start)).decode("utf-8", "replace")
+
+
+def _mkv_parse_track(f, start, end):
+    track = {"number": None, "type": None, "codec": "", "language": "",
+             "language_bcp47": "", "name": "", "forced": False,
+             "hearing_impaired": False, "default": False,
+             "codec_private": b"", "compression": None}
+    pos = start
+    while pos < end:
+        f.seek(pos)
+        elem = _ebml_read_element(f, end)
+        if elem is None:
+            break
+        elem_id, data_start, elem_end = elem
+        if elem_id == 0xD7:      # TrackNumber
+            track["number"] = _ebml_uint(f, data_start, elem_end)
+        elif elem_id == 0x83:    # TrackType (17 = legenda)
+            track["type"] = _ebml_uint(f, data_start, elem_end)
+        elif elem_id == 0x86:    # CodecID
+            track["codec"] = _ebml_text(f, data_start, elem_end).strip()
+        elif elem_id == 0x63A2:  # CodecPrivate (cabeçalho ASS)
+            f.seek(data_start)
+            # Cabeçalho ASS é pequeno; teto evita ler um bloco
+            # gigante/malformado só para listar as faixas.
+            track["codec_private"] = f.read(
+                min(elem_end - data_start, 1024 * 1024))
+        elif elem_id == 0x22B59C:  # Language
+            track["language"] = _ebml_text(
+                f, data_start, elem_end).strip().lower()
+        elif elem_id == 0x22B59D:  # LanguageBCP47
+            track["language_bcp47"] = _ebml_text(
+                f, data_start, elem_end).strip().lower()
+        elif elem_id == 0x536E:  # Name
+            track["name"] = _ebml_text(f, data_start, elem_end).strip()
+        elif elem_id == 0x55AA:  # FlagForced
+            track["forced"] = bool(_ebml_uint(f, data_start, elem_end))
+        elif elem_id == 0x55AB:  # FlagHearingImpaired (SDH)
+            track["hearing_impaired"] = bool(
+                _ebml_uint(f, data_start, elem_end))
+        elif elem_id == 0x88:    # FlagDefault
+            track["default"] = bool(_ebml_uint(f, data_start, elem_end))
+        elif elem_id == 0x6D80:  # ContentEncodings
+            track["compression"] = _mkv_parse_compression(
+                f, data_start, elem_end)
+        pos = elem_end
+    return track
+
+
+def _mkv_parse_compression(f, start, end):
+    """Algoritmo de compressão do conteúdo (0 = zlib) ou None."""
+    pos = start
+    while pos < end:
+        f.seek(pos)
+        elem = _ebml_read_element(f, end)
+        if elem is None:
+            break
+        elem_id, data_start, elem_end = elem
+        if elem_id == 0x6240:  # ContentEncoding
+            scope = 1
+            algo = None
+            inner = data_start
+            while inner < elem_end:
+                f.seek(inner)
+                sub = _ebml_read_element(f, elem_end)
+                if sub is None:
+                    break
+                sub_id, sub_start, sub_end = sub
+                if sub_id == 0x5032:      # ContentEncodingScope
+                    scope = _ebml_uint(f, sub_start, sub_end)
+                elif sub_id == 0x5034:    # ContentCompression
+                    p2 = sub_start
+                    while p2 < sub_end:
+                        f.seek(p2)
+                        sub2 = _ebml_read_element(f, sub_end)
+                        if sub2 is None:
+                            break
+                        if sub2[0] == 0x4254:  # ContentCompAlgo
+                            algo = _ebml_uint(f, sub2[1], sub2[2])
+                        p2 = sub2[2]
+                inner = sub_end
+            if algo is not None and (scope & 1):
+                return algo
+        pos = elem_end
+    return None
+
+
+def _mkv_scan(f, file_size):
+    """Varre o Segment: escala de tempo, faixas e clusters.
+
+    Não lê os dados dos clusters (seek por cima), então arquivo
+    grande não pesa. Retorna (timestamp_scale_ns, tracks, clusters)
+    com clusters = [(início_dos_dados, fim), ...].
+    """
+    f.seek(0)
+    elem = _ebml_read_element(f, file_size)
+    if elem is None or elem[0] != _EBML_ID:
+        raise MkvExtractError(
+            "Este arquivo não parece um MKV válido.", "invalido")
+    f.seek(elem[2])
+    seg = _ebml_read_element(f, file_size)
+    if seg is None or seg[0] != _SEGMENT_ID:
+        raise MkvExtractError(
+            "Este arquivo não parece um MKV válido.", "invalido")
+    seg_start, seg_end = seg[1], seg[2]
+    scale = 1000000  # padrão Matroska: 1 ms
+    tracks = []
+    clusters = []
+    pos = seg_start
+    while pos < seg_end:
+        f.seek(pos)
+        elem = _ebml_read_element(f, seg_end)
+        if elem is None:
+            break
+        elem_id, data_start, elem_end = elem
+        if elem_id == _INFO_ID:
+            inner = data_start
+            while inner < elem_end:
+                f.seek(inner)
+                sub = _ebml_read_element(f, elem_end)
+                if sub is None:
+                    break
+                if sub[0] == _TIMESTAMP_SCALE_ID:
+                    value = _ebml_uint(f, sub[1], sub[2])
+                    if value > 0:
+                        scale = value
+                inner = sub[2]
+        elif elem_id == _TRACKS_ID:
+            inner = data_start
+            while inner < elem_end:
+                f.seek(inner)
+                sub = _ebml_read_element(f, elem_end)
+                if sub is None:
+                    break
+                if sub[0] == _TRACK_ENTRY_ID:
+                    tracks.append(_mkv_parse_track(f, sub[1], sub[2]))
+                inner = sub[2]
+        elif elem_id == _CLUSTER_ID:
+            if elem_end < seg_end or data_start < seg_end:
+                clusters.append((data_start, elem_end))
+            if elem_end >= seg_end:
+                # Cluster de tamanho desconhecido até o fim do
+                # Segment: os próximos clusters, se houver, são
+                # achados na leitura dos blocos.
+                break
+        pos = elem_end
+        if elem_end <= data_start and elem_id not in _SEGMENT_LEVEL_IDS:
+            break  # proteção contra arquivo malformado em loop
+    return scale, tracks, clusters, seg_end
+
+
+def _mkv_track_is_portuguese(track):
+    lang = (track.get("language_bcp47") or track.get("language")
+            or "").lower()
+    if lang.startswith("pt") or lang in ("por", "pob"):
+        return True
+    name = normalize(track.get("name") or "")
+    return any(word in name for word in (
+        "portugues", "portuguese", "brazil", "brasil", "pt-br",
+        "ptbr", "pob"))
+
+
+def _mkv_track_score(track):
+    """Maior = melhor faixa PT: completa antes de forçada/SDH."""
+    score = 0
+    lang = (track.get("language_bcp47") or "").lower()
+    if lang.startswith("pt-br"):
+        score += 40
+    elif lang.startswith("pt"):
+        score += 30
+    elif (track.get("language") or "") in ("por", "pob"):
+        score += 30
+    name = normalize(track.get("name") or "")
+    if "brasil" in name or "brazil" in name:
+        score += 40
+    if track.get("forced") or "forcada" in name or "forced" in name:
+        score -= 100
+    if track.get("hearing_impaired") or "sdh" in name \
+            or "surdos" in name or "hearing" in name:
+        score -= 50
+    if "completa" in name or "full" in name or "integral" in name:
+        score += 10
+    if track.get("default"):
+        score += 5
+    return score
+
+
+def _mkv_parse_seekhead(f, start, end):
+    """SeekHead -> {id_do_elemento: posição_relativa_ao_segmento}."""
+    positions = {}
+    pos = start
+    while pos < end:
+        f.seek(pos)
+        elem = _ebml_read_element(f, end)
+        if elem is None:
+            break
+        elem_id, data_start, elem_end = elem
+        if elem_id == 0x4DBB:  # Seek
+            seek_id = None
+            seek_pos = None
+            inner = data_start
+            while inner < elem_end:
+                f.seek(inner)
+                sub = _ebml_read_element(f, elem_end)
+                if sub is None:
+                    break
+                if sub[0] == 0x53AB:      # SeekID
+                    f.seek(sub[1])
+                    raw = f.read(sub[2] - sub[1])
+                    seek_id = int.from_bytes(raw, "big") if raw else None
+                elif sub[0] == 0x53AC:    # SeekPosition
+                    seek_pos = _ebml_uint(f, sub[1], sub[2])
+                inner = sub[2]
+            if seek_id is not None and seek_pos is not None:
+                positions.setdefault(seek_id, seek_pos)
+        pos = elem_end
+    return positions
+
+
+def _mkv_parse_tracks_element(f, start, end):
+    tracks = []
+    inner = start
+    while inner < end:
+        f.seek(inner)
+        sub = _ebml_read_element(f, end)
+        if sub is None:
+            break
+        if sub[0] == _TRACK_ENTRY_ID:
+            tracks.append(_mkv_parse_track(f, sub[1], sub[2]))
+        inner = sub[2]
+    return tracks
+
+
+def _mkv_parse_info_element(f, start, end):
+    scale = 1000000
+    inner = start
+    while inner < end:
+        f.seek(inner)
+        sub = _ebml_read_element(f, end)
+        if sub is None:
+            break
+        if sub[0] == _TIMESTAMP_SCALE_ID:
+            value = _ebml_uint(f, sub[1], sub[2])
+            if value > 0:
+                scale = value
+        inner = sub[2]
+    return scale
+
+
+def _mkv_scan_tail_tracks(f, seg_start, seg_end):
+    """Último recurso rápido: procura Tracks/SeekHead no fim do arquivo.
+
+    Alguns muxers põem metadados depois dos clusters sem SeekHead
+    útil no começo. Ler só a cauda (até 32 MB) e validar cada
+    candidato evita varrer um filme de 12 GB elemento por elemento
+    num disco lento. Retorna tracks ou None.
+    """
+    window = 32 * 1024 * 1024
+    start = max(seg_start, seg_end - window)
+    if seg_end - start <= 0:
+        return None
+    try:
+        f.seek(start)
+        data = f.read(seg_end - start)
+    except OSError:
+        return None
+    for elem_id, is_tracks in ((_TRACKS_ID, True),
+                               (_SEEKHEAD_ID, False)):
+        needle = elem_id.to_bytes(4, "big")
+        positions = []
+        at = data.find(needle)
+        while at >= 0:
+            positions.append(start + at)
+            at = data.find(needle, at + 1)
+        # Do fim para o começo: metadado de verdade costuma ser o
+        # último; ocorrência dentro de cluster não valida.
+        for pos in reversed(positions[-200:]):
+            try:
+                f.seek(pos)
+                elem = _ebml_read_element(f, seg_end)
+                if elem is None or elem[0] != elem_id:
+                    continue
+                if elem[2] - elem[1] > 64 * 1024 * 1024:
+                    continue
+                if is_tracks:
+                    tracks = _mkv_parse_tracks_element(
+                        f, elem[1], elem[2])
+                    if tracks and all(
+                            t.get("number") and t.get("type")
+                            and t.get("codec") for t in tracks):
+                        return tracks
+                else:
+                    seek = _mkv_parse_seekhead(f, elem[1], elem[2])
+                    rel = seek.get(_TRACKS_ID)
+                    if rel is None:
+                        continue
+                    at_tracks = seg_start + rel
+                    if not (seg_start <= at_tracks < seg_end):
+                        continue
+                    f.seek(at_tracks)
+                    sub = _ebml_read_element(f, seg_end)
+                    if sub is not None and sub[0] == _TRACKS_ID:
+                        tracks = _mkv_parse_tracks_element(
+                            f, sub[1], sub[2])
+                        if tracks:
+                            return tracks
+            except Exception:
+                continue
+    return None
+
+
+def _mkv_scan_headers(f, file_size):
+    """Só os cabeçalhos: escala + faixas, sem varrer os clusters.
+
+    Era o defeito da v1.3.5 no MKV gigante do Carlos (11,9 GB,
+    2160p): listar as faixas enumerava TODOS os clusters do
+    arquivo (milhares de seeks num disco lento) e a caixinha
+    desistia, enquanto a janela completa, sem teto, funcionava.
+    Agora: lê SeekHead/Info/Tracks do começo e PARA no primeiro
+    cluster; se as faixas não estiverem antes dos clusters, pula
+    direto pra elas pela posição do SeekHead. Só sem SeekHead e
+    sem Tracks no começo é que varre os elementos do Segment
+    (seek por cima dos clusters, como antes).
+    Retorna (timestamp_scale_ns, tracks).
+    """
+    f.seek(0)
+    elem = _ebml_read_element(f, file_size)
+    if elem is None or elem[0] != _EBML_ID:
+        raise MkvExtractError(
+            "Este arquivo não parece um MKV válido.", "invalido")
+    f.seek(elem[2])
+    seg = _ebml_read_element(f, file_size)
+    if seg is None or seg[0] != _SEGMENT_ID:
+        raise MkvExtractError(
+            "Este arquivo não parece um MKV válido.", "invalido")
+    seg_start, seg_end = seg[1], seg[2]
+    scale = 1000000
+    tracks = None
+    seek_positions = {}
+    pos = seg_start
+    hit_cluster = False
+    while pos < seg_end:
+        f.seek(pos)
+        elem = _ebml_read_element(f, seg_end)
+        if elem is None:
+            break
+        elem_id, data_start, elem_end = elem
+        if elem_id == _CLUSTER_ID:
+            hit_cluster = True
+            break  # daqui pra frente é o filme; cabeçalho acabou
+        if elem_id == _SEEKHEAD_ID:
+            seek_positions.update(
+                _mkv_parse_seekhead(f, data_start, elem_end))
+        elif elem_id == _INFO_ID:
+            scale = _mkv_parse_info_element(f, data_start, elem_end)
+        elif elem_id == _TRACKS_ID:
+            tracks = _mkv_parse_tracks_element(f, data_start, elem_end)
+        if tracks is not None and pos > seg_start:
+            # Faixas achadas no cabeçalho: não precisa de mais nada
+            # para listar (a escala padrão vale se o Info vier
+            # depois, o que não acontece na prática).
+            break
+        if elem_end <= pos:
+            break  # proteção contra arquivo malformado em loop
+        pos = elem_end
+    if tracks is None and _TRACKS_ID in seek_positions:
+        # Faixas depois dos clusters: pula direto pela SeekHead,
+        # sem enumerar cluster nenhum.
+        at = seg_start + seek_positions[_TRACKS_ID]
+        if seg_start <= at < seg_end:
+            f.seek(at)
+            elem = _ebml_read_element(f, seg_end)
+            if elem is not None and elem[0] == _TRACKS_ID:
+                tracks = _mkv_parse_tracks_element(f, elem[1], elem[2])
+    if tracks is None and hit_cluster:
+        # Sem SeekHead útil no começo: procura metadados na cauda
+        # do arquivo (rápido) antes de varrer elemento por elemento.
+        tail_tracks = _mkv_scan_tail_tracks(f, seg_start, seg_end)
+        if tail_tracks is not None:
+            return scale, tail_tracks
+        # Último recurso: varre os elementos do Segment pulando os
+        # clusters (comportamento antigo).
+        _scale, all_tracks, _clusters, _end = _mkv_scan(f, file_size)
+        return _scale, all_tracks
+    return scale, tracks or []
+
+
+
+def list_mkv_subtitle_tracks(path):
+    """Faixas de legenda do MKV (número, codec, idioma, nome...)."""
+    with open(path, "rb") as f:
+        file_size = os.fstat(f.fileno()).st_size
+        _scale, tracks = _mkv_scan_headers(f, file_size)
+    return [t for t in tracks if t.get("type") == 17]
+
+
+_MKV_LANGUAGE_NAMES = {
+    "pt": "Português", "por": "Português", "pob": "Português",
+    "en": "Inglês", "eng": "Inglês",
+    "es": "Espanhol", "spa": "Espanhol",
+    "fr": "Francês", "fra": "Francês", "fre": "Francês",
+    "de": "Alemão", "deu": "Alemão", "ger": "Alemão",
+    "it": "Italiano", "ita": "Italiano",
+    "ja": "Japonês", "jpn": "Japonês",
+    "ko": "Coreano", "kor": "Coreano",
+    "zh": "Chinês", "zho": "Chinês", "chi": "Chinês",
+    "ru": "Russo", "rus": "Russo",
+    "ar": "Árabe", "ara": "Árabe",
+    "hi": "Hindi", "hin": "Hindi",
+    "nl": "Holandês", "nld": "Holandês", "dut": "Holandês",
+    "pl": "Polonês", "pol": "Polonês",
+    "tr": "Turco", "tur": "Turco",
+    "sv": "Sueco", "swe": "Sueco",
+    "da": "Dinamarquês", "dan": "Dinamarquês",
+    "fi": "Finlandês", "fin": "Finlandês",
+    "no": "Norueguês", "nor": "Norueguês",
+    "cs": "Tcheco", "ces": "Tcheco", "cze": "Tcheco",
+    "hu": "Húngaro", "hun": "Húngaro",
+    "el": "Grego", "ell": "Grego", "gre": "Grego",
+    "he": "Hebraico", "heb": "Hebraico",
+    "id": "Indonésio", "ind": "Indonésio",
+    "th": "Tailandês", "tha": "Tailandês",
+    "vi": "Vietnamita", "vie": "Vietnamita",
+    "uk": "Ucraniano", "ukr": "Ucraniano",
+}
+
+
+def _mkv_language_label(track):
+    bcp47 = (track.get("language_bcp47") or "").lower()
+    lang = (track.get("language") or "").lower()
+    if bcp47.startswith("pt-br") or lang == "pob" or (
+            _mkv_track_is_portuguese(track)
+            and "brasil" in normalize(track.get("name") or "")):
+        return "Português (Brasil)"
+    if bcp47.startswith("pt"):
+        return "Português"
+    code = bcp47.split("-")[0] if bcp47 else lang
+    if code in _MKV_LANGUAGE_NAMES:
+        return _MKV_LANGUAGE_NAMES[code]
+    if code and code not in ("und", "zxx", "mis"):
+        return code.upper()
+    # Sem idioma gravado: tenta pelo nome da faixa.
+    if _mkv_track_is_portuguese(track):
+        return "Português"
+    return "Idioma não informado"
+
+
+def _mkv_track_is_image(track):
+    return (track.get("codec") or "").upper() in _MKV_IMAGE_CODECS
+
+
+def _mkv_track_is_text(track):
+    return (track.get("codec") or "").upper() in _MKV_TEXT_CODECS
+
+
+def mkv_track_label(track):
+    """Rótulo da faixa na caixinha: idioma + tipo + nome, se houver.
+
+    Ex.: "Português (Brasil) — Completa", "Português — Forçada",
+    "Inglês", "Português (Brasil) — SDH (imagem, não dá pra
+    extrair como texto)". O nome gravado na faixa entra quando
+    diz algo além do idioma/tipo. & escapado como && (menu).
+    """
+    name = re.sub(r"\s+", " ", str(track.get("name") or "")).strip()
+    normalized = normalize(name)
+    forced = bool(track.get("forced")) or "forcada" in normalized \
+        or "forced" in normalized
+    sdh = bool(track.get("hearing_impaired")) or "sdh" in normalized \
+        or "surdos" in normalized or "hearing" in normalized
+    parts = [_mkv_language_label(track)]
+    if forced:
+        parts.append("Forçada")
+    elif sdh:
+        parts.append("SDH")
+    elif _mkv_track_is_portuguese(track) and _mkv_track_is_text(track):
+        parts.append("Completa")
+    # Nome da faixa: só se acrescentar informação (não repete
+    # idioma/tipo que já estão no rótulo).
+    name_words = set(re.findall(r"[a-z0-9]+", normalized))
+    known_words = {
+        "portugues", "portuguese", "brasil", "brazil", "pt", "br",
+        "por", "pob", "ingles", "english", "eng", "forcada",
+        "forced", "sdh", "completa", "full", "integral", "legenda",
+        "legendas", "subtitle", "subtitles", "sub", "subs",
+    }
+    if name and not name_words.issubset(known_words):
+        extra = re.sub(
+            r"^(português|portuguese|inglês|english)\s*[-—:]?\s*",
+            "", name, flags=re.I).strip(" -—()")
+        parts.append(extra or name)
+    label = " — ".join(parts)
+    if _mkv_track_is_image(track):
+        label += " (imagem, não dá pra extrair como texto)"
+    if len(label) > SUBMENU_LABEL_MAX:
+        label = label[:SUBMENU_LABEL_MAX - 1].rstrip() + "…"
+    return label.replace("&", "&&")
+
+
+def embedded_track_items(path):
+    """Faixas de legenda do MKV prontas pra caixinha de escolha.
+
+    Português primeiro (completa antes de forçada/SDH), depois os
+    outros idiomas. Cada item é serializável (cache JSON) e diz
+    se dá pra extrair como texto ou se é imagem desabilitada.
+    """
+    tracks = list_mkv_subtitle_tracks(path)
+
+    def sort_key(track):
+        portuguese = _mkv_track_is_portuguese(track)
+        return (
+            0 if portuguese else 1,
+            -_mkv_track_score(track) if portuguese else 0,
+            _mkv_language_label(track),
+            track.get("number") or 0,
+        )
+
+    items = []
+    labels_seen = Counter()
+    for track in sorted(tracks, key=sort_key):
+        label = mkv_track_label(track)
+        labels_seen[label] += 1
+        if labels_seen[label] > 1:
+            label = "%s (faixa %s)" % (label, track.get("number"))
+        image = _mkv_track_is_image(track)
+        items.append({
+            "label": label,
+            "track": track.get("number"),
+            "codec": track.get("codec") or "",
+            "language": track.get("language") or "",
+            "language_bcp47": track.get("language_bcp47") or "",
+            "name": track.get("name") or "",
+            "forced": bool(track.get("forced")),
+            "hearing_impaired": bool(track.get("hearing_impaired")),
+            "default": bool(track.get("default")),
+            "portuguese": _mkv_track_is_portuguese(track),
+            "image": image,
+            "extractable": _mkv_track_is_text(track),
+            "disabled": not _mkv_track_is_text(track),
+        })
+    return items
+
+
+# Cache das faixas embutidas: a DLL dispara o helper ao montar o
+# menu e lê este JSON ao abrir a caixinha (mesmo padrão da busca).
+# Vale enquanto o arquivo não mudar (tamanho + mtime conferidos)
+# e por no máximo EMBEDDED_CACHE_TTL; erro nunca é reaproveitado.
+EMBEDDED_CACHE_TTL = 30 * 60
+
+
+def embedded_cache_filename(video_path, cache_version=None):
+    """Nome do cache de faixas — a DLL reproduz este cálculo."""
+    version = cache_version or SUBMENU_CACHE_VERSION
+    key = ("%s|faixas|cache-%s" % (video_path,
+                                   version)).encode("utf-8")
+    return "faixas-%s-%016x.json" % (version, _fnv1a64(key))
+
+
+def embedded_cache_path(cache_dir, video_path):
+    return os.path.join(cache_dir, embedded_cache_filename(video_path))
+
+
+def _file_stamp(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None, None
+    return st.st_size, st.st_mtime_ns
+
+
+def build_embedded_payload(video_path, items, status="ok",
+                           error=None, now=None):
+    now = time.time() if now is None else now
+    size, mtime_ns = _file_stamp(video_path)
+    ttl = EMBEDDED_CACHE_TTL if status in ("ok", "empty") else 0
+    payload = {
+        "version": VERSION,
+        "video": video_path,
+        "created_at": now,
+        "expires_at": now + ttl,
+        "status": status,
+        "file_size": size,
+        "file_mtime_ns": mtime_ns,
+        "items": items or [],
+    }
+    if error:
+        payload["error"] = str(error)[:200]
+    return payload
+
+
+def embedded_cache_fresh(payload, video_path, now=None):
+    """Cache de faixas reaproveitável para ESTE arquivo, agora?
+
+    Erro nunca vale; sucesso/vazio valem até o TTL e só enquanto
+    tamanho e mtime do MKV forem os mesmos de quando foi lido —
+    arquivo trocado/editado invalida na hora.
+    """
+    if not payload or payload.get("status") not in ("ok", "empty"):
+        return False
+    if payload.get("version") != VERSION:
+        return False
+    if payload.get("video") != video_path:
+        return False
+    size, mtime_ns = _file_stamp(video_path)
+    if size is None or payload.get("file_size") != size \
+            or payload.get("file_mtime_ns") != mtime_ns:
+        return False
+    now = time.time() if now is None else now
+    try:
+        created = float(payload.get("created_at") or 0)
+        expires = float(payload.get("expires_at") or 0)
+    except (TypeError, ValueError):
+        return False
+    return expires > now and created > 0 \
+        and (now - created) <= EMBEDDED_CACHE_TTL
+
+
+def embedded_tracks_search(video_path, cache_dir=None, force=False):
+    """Helper da caixinha de faixas: lê os cabeçalhos e grava o cache.
+
+    Retorna (payload, veio_do_cache, segundos). Nunca levanta: em
+    erro grava status "error" com o motivo (que não é
+    reaproveitado depois). Grava o resultado nos nomes de cache
+    das versões recentes (DLL antiga ainda carregada no Explorer
+    acha o arquivo) e registra cada etapa no diagnostico.txt.
+    """
+    started = time.time()
+    cache_path = embedded_cache_path(cache_dir, video_path)
+    write_diagnostic(
+        cache_dir,
+        "faixas helper iniciou: arquivo=%r cache=%s"
+        % (video_path, os.path.basename(cache_path)))
+    if not force:
+        payload = read_submenu_cache(cache_path)
+        if embedded_cache_fresh(payload, video_path):
+            # Regrava nos nomes das versões recentes: a DLL (nova
+            # ou a antiga ainda no Explorer) espera um cache mais
+            # novo que o início do helper.
+            write_cache_aliases(cache_dir, "faixas", video_path,
+                                payload)
+            write_diagnostic(
+                cache_dir,
+                "faixas do cache: status=%s itens=%d"
+                % (payload.get("status"),
+                   len(payload.get("items") or [])))
+            return payload, True, time.time() - started
+    error = None
+    try:
+        try:
+            items = embedded_track_items(video_path)
+        except OSError:
+            # Disco lento/ocupado: uma segunda chance.
+            time.sleep(0.3)
+            items = embedded_track_items(video_path)
+        payload = build_embedded_payload(
+            video_path, items, status="ok" if items else "empty")
+    except Exception as e:
+        error = e
+        payload = build_embedded_payload(
+            video_path, [], status="error", error=e)
+    payload["elapsed_ms"] = int((time.time() - started) * 1000)
+    write_cache_aliases(cache_dir, "faixas", video_path, payload)
+    if error is not None:
+        write_diagnostic(
+            cache_dir,
+            "faixas ERRO: arquivo=%r erro=%s: %s tempo=%dms"
+            % (video_path, type(error).__name__, error,
+               payload["elapsed_ms"]))
+    else:
+        write_diagnostic(
+            cache_dir,
+            "faixas ok: arquivo=%r status=%s itens=%d tempo=%dms"
+            % (video_path, payload.get("status"),
+               len(payload.get("items") or []),
+               payload["elapsed_ms"]))
+    return payload, False, time.time() - started
+
+
+def _mkv_block_frames(data):
+    """Desmonta um bloco: (track, rel_timestamp, [frames])."""
+    if len(data) < 4:
+        return None
+    b0 = data[0]
+    if b0 == 0:
+        return None
+    length = 1
+    mask = 0x80
+    while length <= 8 and not (b0 & mask):
+        length += 1
+        mask >>= 1
+    if length > 8 or len(data) < length + 3:
+        return None
+    track = data[0] & (mask - 1)
+    for byte in data[1:length]:
+        track = (track << 8) | byte
+    rel = struct.unpack_from(">h", data, length)[0]
+    flags = data[length + 2]
+    payload = data[length + 3:]
+    lacing = (flags >> 1) & 0x3
+    if lacing == 0:
+        return track, rel, [payload]
+    if not payload:
+        return track, rel, []
+    count = payload[0] + 1
+    rest = payload[1:]
+    sizes = []
+    if lacing == 1:  # Xiph
+        for _ in range(count - 1):
+            size = 0
+            while rest and rest[0] == 255:
+                size += 255
+                rest = rest[1:]
+            if not rest:
+                return track, rel, []
+            size += rest[0]
+            rest = rest[1:]
+            sizes.append(size)
+    elif lacing == 2:  # tamanho fixo
+        if count == 0 or len(rest) % count:
+            return track, rel, []
+        sizes = [len(rest) // count] * (count - 1)
+    elif lacing == 3:  # EBML (vint com sinal nas diferenças)
+        def read_vint(buf, signed):
+            if not buf or buf[0] == 0:
+                return None, buf
+            ln = 1
+            m = 0x80
+            while ln <= 8 and not (buf[0] & m):
+                ln += 1
+                m >>= 1
+            if ln > 8 or len(buf) < ln:
+                return None, buf
+            value = buf[0] & (m - 1)
+            for byte in buf[1:ln]:
+                value = (value << 8) | byte
+            if signed:
+                value -= (1 << (7 * ln - 1)) - 1
+            return value, buf[ln:]
+        first, rest = read_vint(rest, False)
+        if first is None:
+            return track, rel, []
+        sizes = [first]
+        for _ in range(count - 2):
+            diff, rest = read_vint(rest, True)
+            if diff is None:
+                return track, rel, []
+            sizes.append(sizes[-1] + diff)
+    frames = []
+    offset = 0
+    for size in sizes:
+        frames.append(rest[offset:offset + size])
+        offset += size
+    frames.append(rest[offset:])
+    return track, rel, frames
+
+
+def _mkv_read_cues(f, clusters, seg_end, track_number, compression):
+    """Cues brutas da faixa: [(início_ms_bruto, duração_bruta, frame)].
+
+    Tempos ainda em unidades do TimestampScale. Cluster de tamanho
+    desconhecido: para ao encontrar outro elemento de nível do
+    Segment e continua nele.
+    """
+    cues = []
+    pending = list(clusters)
+    seen_starts = set()
+    while pending:
+        start, end = pending.pop(0)
+        if start in seen_starts:
+            continue
+        seen_starts.add(start)
+        cluster_ts = 0
+        pos = start
+        while pos < end:
+            f.seek(pos)
+            try:
+                elem = _ebml_read_element(f, end)
+            except MkvExtractError:
+                break
+            if elem is None:
+                break
+            elem_id, data_start, elem_end = elem
+            if elem_id in _SEGMENT_LEVEL_IDS and pos != start:
+                # Cluster desconhecido acabou; o resto é outro
+                # elemento do Segment (outro cluster etc.).
+                if elem_id == _CLUSTER_ID:
+                    pending.append((data_start, seg_end))
+                pos = elem_end
+                break
+            if elem_id == 0xE7:  # Timestamp do cluster
+                cluster_ts = _ebml_uint(f, data_start, elem_end)
+            elif elem_id == 0xA3:  # SimpleBlock
+                f.seek(data_start)
+                data = f.read(elem_end - data_start)
+                parsed = _mkv_block_frames(data)
+                if parsed and parsed[0] == track_number:
+                    _t, rel, frames = parsed
+                    for frame in frames:
+                        cues.append((cluster_ts + rel, None, frame))
+            elif elem_id == 0xA0:  # BlockGroup
+                block = None
+                duration = None
+                inner = data_start
+                while inner < elem_end:
+                    f.seek(inner)
+                    sub = _ebml_read_element(f, elem_end)
+                    if sub is None:
+                        break
+                    if sub[0] == 0xA1:      # Block
+                        f.seek(sub[1])
+                        block = f.read(sub[2] - sub[1])
+                    elif sub[0] == 0x9B:    # BlockDuration
+                        duration = _ebml_uint(f, sub[1], sub[2])
+                    inner = sub[2]
+                if block is not None:
+                    parsed = _mkv_block_frames(block)
+                    if parsed and parsed[0] == track_number:
+                        _t, rel, frames = parsed
+                        for frame in frames:
+                            cues.append((cluster_ts + rel, duration,
+                                         frame))
+            pos = elem_end
+    if compression is not None:
+        if compression != 0:
+            raise MkvExtractError(
+                "A legenda embutida usa uma compressão que eu não "
+                "sei abrir (%s)." % compression, "compressao")
+        out = []
+        for start_ts, duration, frame in cues:
+            try:
+                frame = zlib.decompress(frame)
+            except zlib.error:
+                pass  # frame já sem compressão/estranho: mantém
+            out.append((start_ts, duration, frame))
+        cues = out
+    return cues
+
+
+def _ass_clean_text(text):
+    text = re.sub(r"\{[^}]*\}", "", text)
+    text = text.replace("\\N", "\n").replace("\\n", "\n")
+    text = text.replace("\\h", " ")
+    return text.strip()
+
+
+def _ass_dialogue_text(frame_text):
+    """Texto de uma linha Dialogue do bloco ASS (sem os campos)."""
+    # Bloco ASS no Matroska: ReadOrder,Layer,Style,Name,MarginL,
+    # MarginR,MarginV,Effect,Text (8 vírgulas; o texto pode ter
+    # vírgulas e tags com vírgula dentro, ex. {\pos(10,10)}).
+    parts = frame_text.split(",", 8)
+    if len(parts) == 9 and parts[0].strip().lstrip("-").isdigit() \
+            and parts[1].strip().lstrip("-").isdigit():
+        return _ass_clean_text(parts[8])
+    # Alguns muxers gravam só o texto no bloco.
+    return _ass_clean_text(frame_text)
+
+
+def _srt_timestamp(ms):
+    ms = max(0, int(round(ms)))
+    hours, ms = divmod(ms, 3600000)
+    minutes, ms = divmod(ms, 60000)
+    seconds, ms = divmod(ms, 1000)
+    return "%02d:%02d:%02d,%03d" % (hours, minutes, seconds, ms)
+
+
+def extract_embedded_subtitle(path, track_number=None):
+    """Extrai uma legenda embutida do MKV como texto .srt.
+
+    Sem track_number: a melhor faixa em português (botão da
+    janela completa / item simples de reserva). Com track_number:
+    exatamente a faixa que o Carlos escolheu na caixinha, em
+    qualquer idioma.
+
+    Retorna dict com status:
+    - "ok": text (.srt), track, cues (quantidade de falas)
+    - "sem-pt": tem legenda, mas nenhuma em português
+    - "imagem": a faixa (ou só as em português) é de imagem
+      (PGS/VobSub), não vira texto
+    - "sem-legenda": nenhuma faixa de legenda
+    Levanta MkvExtractError com mensagem simples se o arquivo não
+    for MKV válido ou a faixa estiver vazia/ilegível.
+    """
+    if not os.path.isfile(path):
+        raise MkvExtractError("Não encontrei esse arquivo.", "erro")
+    with open(path, "rb") as f:
+        file_size = os.fstat(f.fileno()).st_size
+        scale, tracks, clusters, seg_end = _mkv_scan(f, file_size)
+        subs = [t for t in tracks if t.get("type") == 17]
+        if not subs:
+            return {"status": "sem-legenda", "tracks": subs}
+        if track_number is not None:
+            chosen = [t for t in subs
+                      if t.get("number") == track_number]
+            if not chosen:
+                raise MkvExtractError(
+                    "Não encontrei essa faixa de legenda neste MKV "
+                    "(o arquivo pode ter mudado). Abra o botão "
+                    "direito de novo para ver as faixas atuais.",
+                    "faixa")
+            track = chosen[0]
+            if not _mkv_track_is_text(track):
+                return {"status": "imagem", "tracks": subs,
+                        "track": track}
+        else:
+            pt = [t for t in subs if _mkv_track_is_portuguese(t)]
+            if not pt:
+                return {"status": "sem-pt", "tracks": subs}
+            pt_text = [t for t in pt if _mkv_track_is_text(t)]
+            if not pt_text:
+                return {"status": "imagem", "tracks": subs, "pt": pt}
+            track = max(pt_text, key=_mkv_track_score)
+        raw_cues = _mkv_read_cues(
+            f, clusters, seg_end, track["number"],
+            track.get("compression"))
+    codec = (track.get("codec") or "").upper()
+    factor = scale / 1000000.0  # unidades -> milissegundos
+    cues = []
+    for start_raw, duration_raw, frame in raw_cues:
+        text = frame.decode("utf-8-sig", "replace").strip("\x00").strip()
+        if codec in ("S_TEXT/ASS", "S_TEXT/SSA"):
+            text = _ass_dialogue_text(text)
+        elif codec == "S_TEXT/WEBVTT":
+            text = re.sub(r"<[^>]+>", "", text).strip()
+        if not text:
+            continue
+        start_ms = start_raw * factor
+        duration_ms = (duration_raw * factor
+                       if duration_raw is not None else None)
+        cues.append([start_ms, duration_ms, text])
+    cues.sort(key=lambda c: c[0])
+    if not cues:
+        raise MkvExtractError(
+            "Essa faixa de legenda deste MKV está vazia ou não "
+            "consegui ler.", "vazia")
+    lines = []
+    for index, (start_ms, duration_ms, text) in enumerate(cues):
+        if duration_ms is None or duration_ms <= 0:
+            next_start = (cues[index + 1][0]
+                          if index + 1 < len(cues) else None)
+            if next_start is not None and next_start > start_ms:
+                end_ms = min(next_start, start_ms + 7000)
+            else:
+                end_ms = start_ms + 2000
+        else:
+            end_ms = start_ms + duration_ms
+        if end_ms <= start_ms:
+            end_ms = start_ms + 1000
+        lines.append("%d\n%s --> %s\n%s\n" % (
+            index + 1, _srt_timestamp(start_ms),
+            _srt_timestamp(end_ms), text))
+    return {"status": "ok", "text": "\n".join(lines), "track": track,
+            "cues": len(cues), "tracks": subs}
 
 
 # -------------------------------------------------------------- registro ---
@@ -2007,6 +3483,27 @@ def folder_registry_entries(process_exe_path, app_py_path, icon_path):
         entries.append((base, "Icon", '"%s",0' % icon_path))
         entries.append((base + "\\command", "", command))
     return entries
+
+
+def extract_registry_entries(process_exe_path, app_py_path, icon_path):
+    """Item simples "Extrair legenda embutida", SÓ no .mkv.
+
+    Só é usado no modo simples (reserva, quando o submenu COM não
+    registra). Com o submenu funcionando, quem mostra o item é a
+    própria DLL, logo abaixo do "Achar legenda" e com a setinha
+    das faixas — o item estático caía longe no menu (print do
+    Carlos) e a instalação do submenu o remove. Carlos pediu só
+    MKV: em .mp4 e nos outros formatos este item não aparece.
+    """
+    base = ("Software\\Classes\\SystemFileAssociations\\.mkv\\shell\\"
+            "%s" % EXTRACT_MENU_KEY)
+    command = ('"%s" "%s" --extrair "%%1"'
+               % (process_exe_path, app_py_path))
+    return [
+        (base, "", EXTRACT_MENU_LABEL),
+        (base, "Icon", '"%s",0' % icon_path),
+        (base + "\\command", "", command),
+    ]
 
 
 def submenu_registry_entries(dll_path):
@@ -2085,6 +3582,8 @@ def install_context_menu(process_exe_path, app_py_path, icon_path):
                                      icon_path))
     _write_registry(folder_registry_entries(process_exe_path,
                                             app_py_path, icon_path))
+    _write_registry(extract_registry_entries(process_exe_path,
+                                             app_py_path, icon_path))
     _remove_old_menu_entries()
 
 
@@ -2102,10 +3601,29 @@ def remove_folder_menu():
         _delete_registry_tree(base)
 
 
+def remove_extract_menu():
+    """Remove o item "Extrair legenda embutida" do .mkv."""
+    _delete_registry_tree(
+        "Software\\Classes\\SystemFileAssociations\\.mkv\\shell\\%s"
+        % EXTRACT_MENU_KEY)
+
+
+def extract_menu_installed():
+    """Item de extrair registrado no .mkv, apontando pro --extrair."""
+    try:
+        command = _read_registry(
+            "Software\\Classes\\SystemFileAssociations\\.mkv\\shell\\"
+            "%s\\command" % EXTRACT_MENU_KEY)
+        return bool(command) and "--extrair" in str(command)
+    except Exception:
+        return False
+
+
 def remove_context_menu():
-    """Remove o item simples dos vídeos e o item da pasta."""
+    """Remove o item simples, o da pasta e o de extrair do .mkv."""
     _remove_simple_video_menu()
     remove_folder_menu()
+    remove_extract_menu()
 
 
 def install_submenu(dll_path, process_exe_path=None, app_py_path=None,
@@ -2113,20 +3631,24 @@ def install_submenu(dll_path, process_exe_path=None, app_py_path=None,
     """Registra o submenu e remove itens antigos/simples (sem duplicar).
 
     Com process_exe_path/app_py_path/icon_path, registra também o
-    item da pasta (temporada). Levanta exceção se a DLL não existir
-    ou o registro não conferir, para quem chamou poder restaurar o
+    item da pasta (temporada). O item estático "Extrair legenda
+    embutida" da v1.3.2 é REMOVIDO: desde a v1.3.3 quem mostra
+    esse item é a DLL, logo abaixo do "Achar legenda" e com a
+    setinha das faixas. Levanta exceção se a DLL não existir ou
+    o registro não conferir, para quem chamou poder restaurar o
     item simples.
     """
     if not dll_path or not os.path.isfile(dll_path):
         raise SourceError("A DLL do submenu não foi encontrada.")
     _write_registry(submenu_registry_entries(dll_path))
-    if process_exe_path and app_py_path and icon_path:
-        _write_registry(folder_registry_entries(
-            process_exe_path, app_py_path, icon_path))
     if not submenu_installed(dll_path):
         raise SourceError("O registro do submenu não conferiu.")
     _remove_old_menu_entries()
     _remove_simple_video_menu()
+    remove_extract_menu()
+    if process_exe_path and app_py_path and icon_path:
+        _write_registry(folder_registry_entries(
+            process_exe_path, app_py_path, icon_path))
 
 
 def remove_submenu():
@@ -2202,6 +3724,7 @@ def submenu_installed(dll_path=None):
 
 def context_menu_status(dll_path=None):
     if submenu_installed(dll_path) and folder_menu_installed() \
+            and not extract_menu_installed() \
             and not old_menu_present():
         return "submenu"
     if old_menu_present():
@@ -2209,9 +3732,12 @@ def context_menu_status(dll_path=None):
     if simple_menu_installed():
         return "simples"
     if submenu_installed(dll_path):
-        # Submenu de versão anterior, ainda sem o item da pasta:
-        # quem chama reinstala para completar (migração v1.2.8).
-        return "submenu" if folder_menu_installed() else "atualizar"
+        # Submenu de versão anterior: sem o item da pasta (v1.2.8)
+        # ou ainda com o item estático de extrair longe no menu
+        # (v1.3.2): quem chama reinstala para completar/juntar.
+        complete = folder_menu_installed() \
+            and not extract_menu_installed()
+        return "submenu" if complete else "atualizar"
     return None
 
 
