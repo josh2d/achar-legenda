@@ -93,13 +93,13 @@ static uint64_t fnv1a64(const unsigned char *data, size_t len) {
     return h;
 }
 
-/* Mesmo calculo do Python: FNV-1a de "<caminho>|pt-BR|cache-v6"
-   em UTF-8. O v6 (v1.2.5) faz cache de versao anterior nao ser
-   reaproveitado. */
+/* Mesmo calculo do Python: FNV-1a de "<caminho>|pt-BR|cache-v7"
+   em UTF-8. O v7 (v1.2.6, busca por impressao digital) faz cache
+   de versao anterior nao ser reaproveitado. */
 static void compute_cache_path(MenuObj *obj) {
     wchar_t key[MAX_PATH * 2 + 16];
     _snwprintf(key, sizeof(key) / sizeof(wchar_t),
-               L"%s|pt-BR|cache-v6", obj->file);
+               L"%s|pt-BR|cache-v7", obj->file);
     int needed = WideCharToMultiByte(CP_UTF8, 0, key, -1, NULL, 0,
                                      NULL, NULL);
     char *utf8 = (char *)malloc(needed > 0 ? needed : 1);
@@ -110,7 +110,7 @@ static void compute_cache_path(MenuObj *obj) {
     }
     free(utf8);
     _snwprintf(obj->cache_path, sizeof(obj->cache_path) / sizeof(wchar_t),
-               L"%s\\cache\\submenu-v6-%016llx.json", obj->install_dir,
+               L"%s\\cache\\submenu-v7-%016llx.json", obj->install_dir,
                (unsigned long long)hash);
 }
 
@@ -120,7 +120,7 @@ static void derive_install_dir(MenuObj *obj) {
     if (!GetModuleFileNameW(g_instance, dll_path,
                             sizeof(dll_path) / sizeof(wchar_t)))
         return;
-    /* ...\BuscadorDeLegendas\app\AcharLegendaMenu-1.2.5.dll */
+    /* ...\BuscadorDeLegendas\app\AcharLegendaMenu-1.2.6.dll */
     wchar_t *slash = wcsrchr(dll_path, L'\\');
     if (slash) *slash = L'\0';              /* ...\app */
     slash = wcsrchr(dll_path, L'\\');

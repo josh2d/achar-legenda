@@ -1,4 +1,4 @@
-"""Achar Legenda v1.2.5 — janela, helper do submenu e download."""
+"""Achar Legenda v1.2.6 — janela, helper do submenu e download."""
 import json
 import os
 import sys
@@ -654,7 +654,7 @@ def run_gui(video=None, demo=False):
                 search_btn.configure(state="normal")
                 labels = {c: i["label"] for c, i in core.LANGUAGES.items()}
                 for idx, r in enumerate(results):
-                    if r.get("exact_match"):
+                    if r.get("hash_match") or r.get("exact_match"):
                         stars = "✔★★★"
                         release_label = ("✔ igual ao seu arquivo — "
                                          + r["release"])
@@ -674,7 +674,12 @@ def run_gui(video=None, demo=False):
                         else "—", stars))
                 if results:
                     tree.selection_set("0")
-                    if results[0].get("exact_match"):
+                    if results[0].get("hash_match"):
+                        status_var.set(
+                            "%d legenda(s). A primeira foi reconhecida "
+                            "pela impressão digital do seu arquivo ✔"
+                            % len(results))
+                    elif results[0].get("exact_match"):
                         status_var.set(
                             "%d legenda(s). A primeira é igualzinha ao "
                             "nome do seu arquivo ✔" % len(results))
@@ -896,9 +901,16 @@ def run_gui(video=None, demo=False):
         "Se o submenu não aparecer, volte aqui e clique em "
         "“Instalar submenu no botão direito”. Para tirar do menu, "
         "clique em “Remover submenu” aqui nesta janela.\n\n"
-        "A busca é feita de dois jeitos ao mesmo tempo: pelo nome "
-        "do arquivo literalmente como ele está escrito (ex.: "
+        "A busca é feita de três jeitos ao mesmo tempo: pela "
+        "impressão digital do arquivo (um código tirado do "
+        "comecinho e do finalzinho do vídeo — só o código é "
+        "enviado, nunca o vídeo), pelo nome do arquivo "
+        "literalmente como ele está escrito (ex.: "
         "Filme.2024.1080p.BluRay.x264-[YTS.GG]) e pelo título/ano. "
+        "Se o OpenSubtitles reconhecer a impressão digital, a "
+        "legenda feita para o seu arquivo exato vem no topo, com "
+        "o selo “✔ igual ao seu arquivo”, e as outras opções "
+        "continuam listadas embaixo. "
         "Se existir uma legenda igualzinha à edição do seu arquivo, "
         "ela vem primeiro, marcada com “✔ igual ao seu arquivo”; "
         "se não tiver, vêm as mais parecidas (mesma qualidade/"

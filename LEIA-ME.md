@@ -1,12 +1,15 @@
 # Achar Legenda
 
-Versão atual: **v1.2.5** — busca também **literalmente pelo nome
-do arquivo** (ex.: `Linda.Linda.Linda.2005.1080p.BluRay.x264.
-AAC5.1-[YTS.GG - YTS.BZ]`), além do título/ano: a legenda
-igualzinha à edição do arquivo vem primeiro, marcada com
-“✔ igual ao seu arquivo”; se não tiver igual, vêm as mais
-parecidas e depois as outras do título. Se o arquivo tiver só o
-nome, a busca é só pelo nome.
+Versão atual: **v1.2.6** — busca também pela **impressão digital
+do arquivo** (um código tirado do comecinho e do finalzinho do
+vídeo; só o código é enviado ao OpenSubtitles, nunca o vídeo),
+além de **literalmente pelo nome do arquivo** (ex.:
+`Linda.Linda.Linda.2005.1080p.BluRay.x264.AAC5.1-[YTS.GG -
+YTS.BZ]`) e pelo título/ano. Se o OpenSubtitles reconhecer a
+impressão digital, a legenda feita para o arquivo exato vem no
+topo, marcada com “✔ igual ao seu arquivo”, e as outras opções
+continuam listadas embaixo; se não reconhecer (ou o arquivo for
+pequeno demais), a busca pelo nome continua como antes.
 
 Aplicativo Windows,
 feito para o Carlos: clique com o botão direito num arquivo de
@@ -26,7 +29,7 @@ submenu).
   interna mantida para preservar configuração/chaves/cache das
   versões anteriores) com barrinha de progresso e instala o submenu
   só para o usuário atual, sem pedir administrador.
-- Abrir a v1.2.5 por cima das versões anteriores migra sem duplicar: sai o item
+- Abrir a v1.2.6 por cima das versões anteriores migra sem duplicar: sai o item
   “Buscar legendas”, entra “Achar legenda” com logo, mesmo CLSID,
   configuração/chaves preservadas. Se o submenu não registrar neste
   Windows, o app deixa o botão simples “Achar legenda” abrindo a

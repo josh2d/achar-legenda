@@ -6,16 +6,16 @@
 Aplicativo Windows que acha **legendas em português (Brasil)** para o seu filme ou série direto pelo **botão direito** no arquivo de vídeo — sem abrir navegador, sem caçar site por site.
 
 **🌐 Site:** https://josh2d.github.io/achar-legenda/
-**⬇️ Baixar:** [última versão nas Releases](https://github.com/josh2d/achar-legenda/releases/latest)
+**⬇️ Baixar:** [última versão nas Releases](https://github.com/josh2d/achar-legenda/releases/tag/v1.2.6)
 
 ## Como usar
 
-1. Baixe o `AcharLegenda.exe` nas [Releases](https://github.com/josh2d/achar-legenda/releases/latest) e abra **uma vez**. Ele se instala sozinho, mostra um avisinho e fecha — é assim mesmo.
+1. Baixe o `AcharLegenda.exe` nas [Releases](https://github.com/josh2d/achar-legenda/releases/tag/v1.2.6) e abra **uma vez**. Ele se instala sozinho, mostra um avisinho e fecha — é assim mesmo.
 2. Clique com o **botão direito** no arquivo do filme/série (no Windows 11, pode estar em **"Mostrar mais opções"**).
 3. Passe o mouse em **"Achar legenda"**: abre uma caixinha com as legendas em português disponíveis — as que mais combinam com o seu arquivo vêm primeiro.
 4. Clique na legenda que quiser: ela baixa e é salva na **mesma pasta do vídeo, com o mesmo nome + `.srt`**. O player (VLC, MPC etc.) reconhece sozinho.
 
-A busca é feita de dois jeitos ao mesmo tempo: **literalmente pelo nome do arquivo** (ex.: `Filme.2024.1080p.BluRay.x264-[YTS.GG]`) e pelo título/ano. Se existir uma legenda igualzinha à edição do seu arquivo, ela vem primeiro, marcada com **"✔ igual ao seu arquivo"**; se não tiver, vêm as mais parecidas e depois as outras do título. Se o arquivo tiver só o nome, a busca é só pelo nome.
+A busca é feita de três jeitos ao mesmo tempo: pela **impressão digital do arquivo** (um código tirado do comecinho e do finalzinho do vídeo — só o código é enviado ao OpenSubtitles, nunca o vídeo), **literalmente pelo nome do arquivo** (ex.: `Filme.2024.1080p.BluRay.x264-[YTS.GG]`) e pelo título/ano. Se o OpenSubtitles reconhecer a impressão digital, a legenda feita para o seu arquivo exato vem no topo, marcada com **"✔ igual ao seu arquivo"**, e as outras opções continuam listadas embaixo; se não reconhecer, a busca pelo nome continua como antes.
 
 ## O que ele faz
 

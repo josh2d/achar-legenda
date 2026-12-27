@@ -1,8 +1,8 @@
 1 ICON "icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,2,5,0
-PRODUCTVERSION 1,2,5,0
+FILEVERSION 1,2,6,0
+PRODUCTVERSION 1,2,6,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,11 +15,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "josh2d"
             VALUE "FileDescription", "Achar Legenda"
-            VALUE "FileVersion", "1.2.5"
+            VALUE "FileVersion", "1.2.6"
             VALUE "InternalName", "AcharLegenda"
             VALUE "OriginalFilename", "AcharLegenda.exe"
             VALUE "ProductName", "Achar Legenda"
-            VALUE "ProductVersion", "1.2.5"
+            VALUE "ProductVersion", "1.2.6"
         END
     END
     BLOCK "VarFileInfo"

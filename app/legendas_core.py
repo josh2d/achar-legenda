@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-VERSION = "1.2.5"
+VERSION = "1.2.6"
 APP_NAME = "Achar Legenda"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -65,10 +65,11 @@ OLD_MENU_HANDLER_NAME = "BuscadorDeLegendas"  # v1.1.0 e anteriores
 SIMPLE_MENU_KEY = "AcharLegenda"
 OLD_SIMPLE_MENU_KEY = "BuscadorDeLegendas"
 SUBMENU_CACHE_TTL = 30 * 60  # segundos
-# v6 (v1.2.5): cache gravado por versão anterior não é
+# v7 (v1.2.6): cache gravado por versão anterior não é
 # reaproveitado (a DLL lê o arquivo direto, sem conferir a versão
-# dentro do JSON). A DLL usa o mesmo marcador no nome do arquivo.
-SUBMENU_CACHE_VERSION = "v6"
+# dentro do JSON) — a busca agora inclui a impressão digital do
+# arquivo. A DLL usa o mesmo marcador no nome do arquivo.
+SUBMENU_CACHE_VERSION = "v7"
 SUBMENU_MAX_ITEMS = 10
 SUBMENU_LABEL_MAX = 90
 
@@ -108,7 +109,7 @@ LANGUAGES = {
 # Todas as plataformas da tabela enviada pelo Carlos.
 SOURCES = [
     {"name": "OpenSubtitles", "mode": "automática",
-     "note": "Maior acervo; busca por título/ano/hash. Chave oficial opcional melhora limites.",
+     "note": "Maior acervo; busca pela impressão digital do arquivo, pelo nome e por título/ano. Chave oficial opcional melhora limites.",
      "search_url": "https://www.opensubtitles.com/en/search-all/q-{q}"},
     {"name": "SubDL", "mode": "com chave (opcional)",
      "note": "Várias versões de release. Sem chave, abre a busca no site.",
@@ -551,21 +552,37 @@ def score_result(result, parsed, lang, match=None):
 
 
 def moviehash(path):
-    """Hash do OpenSubtitles (primeiros+últimos 64KiB + tamanho)."""
-    size = os.path.getsize(path)
+    """Impressão digital do OpenSubtitles (hash do arquivo).
+
+    tamanho + soma dos primeiros 64KiB + soma dos últimos 64KiB,
+    em palavras de 64 bits little-endian, módulo 2**64. Só esse
+    código é enviado ao OpenSubtitles — nunca o vídeo.
+
+    Retorna (hash, tamanho). Arquivo menor que 128KiB, ilegível ou
+    que mudou durante a leitura: (None, tamanho) — quem chamou
+    segue buscando pelo nome, sem erro na cara do usuário.
+    """
+    if not path or not os.path.isfile(path):
+        return None, 0
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return None, 0
     if size < 131072:
         return None, size
-    fmt = "<q"
     chunk = 65536
     total = size
-    with open(path, "rb") as f:
-        for _ in range(chunk // struct.calcsize(fmt)):
-            total += struct.unpack(fmt, f.read(8))[0]
-            total &= 0xFFFFFFFFFFFFFFFF
-        f.seek(max(0, size - chunk))
-        for _ in range(chunk // struct.calcsize(fmt)):
-            total += struct.unpack(fmt, f.read(8))[0]
-            total &= 0xFFFFFFFFFFFFFFFF
+    try:
+        with open(path, "rb") as f:
+            for offset in (0, size - chunk):
+                f.seek(offset)
+                data = f.read(chunk)
+                if len(data) != chunk:
+                    return None, size
+                for (word,) in struct.iter_unpack("<Q", data):
+                    total = (total + word) & 0xFFFFFFFFFFFFFFFF
+    except OSError:
+        return None, size
     return "%016x" % total, size
 
 
@@ -823,58 +840,103 @@ def _result_relevant(result, parsed, query_kind="titulo"):
 
 
 # ------------------------------------------------------------- fontes ------
-def search_opensubtitles_legacy(parsed, lang, video_path=None,
-                                query=None):
+def _os_legacy_result(item, lang, hash_match=False):
+    season = int(item.get("SeriesSeason") or 0) or None
+    episode = int(item.get("SeriesEpisode") or 0) or None
+    return _result(
+        "OpenSubtitles", lang,
+        item.get("SubFileName") or item.get("MovieReleaseName"),
+        {"kind": "url", "url": item.get("SubDownloadLink")},
+        file_name=item.get("SubFileName") or "",
+        downloads=_to_int(item.get("SubDownloadsCnt")),
+        rating=item.get("SubRating"),
+        year=_to_int(item.get("MovieYear")),
+        season=season, episode=episode,
+        title=item.get("MovieName") or "",
+        subtitle_id=str(item.get("IDSubtitleFile") or ""),
+        hash_match=bool(hash_match))
+
+
+_OS_LEGACY_HEADERS = {"User-Agent": "TemporaryUserAgent",
+                      "X-User-Agent": "TemporaryUserAgent"}
+
+
+def search_opensubtitles_legacy(parsed, lang, query=None):
+    """OpenSubtitles sem chave, por texto (nome/título)."""
     code = LANGUAGES[lang]["os_legacy"]
-    urls = []
-    if query is None and video_path and os.path.isfile(video_path):
-        try:
-            h, size = moviehash(video_path)
-        except OSError:
-            h, size = None, 0
-        if h:
-            urls.append("https://rest.opensubtitles.org/search/"
-                        "moviehash-%s/moviebytesize-%d/sublanguageid-%s"
-                        % (h, size, code))
     if query is None:
         query = title_query(parsed)
-    urls.append("https://rest.opensubtitles.org/search/query-%s/"
-                "sublanguageid-%s" % (urllib.parse.quote(query), code))
-    headers = {"User-Agent": "TemporaryUserAgent",
-               "X-User-Agent": "TemporaryUserAgent"}
+    url = ("https://rest.opensubtitles.org/search/query-%s/"
+           "sublanguageid-%s" % (urllib.parse.quote(query), code))
+    data = http_json(url, _OS_LEGACY_HEADERS)
     out, seen = [], set()
-    last_err = None
-    for url in urls:
-        try:
-            data = http_json(url, headers)
-        except Exception as e:
-            last_err = e
-            continue
-        if not isinstance(data, list):
-            continue
+    if isinstance(data, list):
         for item in data:
             fid = item.get("IDSubtitleFile")
             if not fid or fid in seen:
                 continue
             seen.add(fid)
-            season = int(item.get("SeriesSeason") or 0) or None
-            episode = int(item.get("SeriesEpisode") or 0) or None
-            out.append(_result(
-                "OpenSubtitles", lang,
-                item.get("SubFileName") or item.get("MovieReleaseName"),
-                {"kind": "url", "url": item.get("SubDownloadLink")},
-                file_name=item.get("SubFileName") or "",
-                downloads=_to_int(item.get("SubDownloadsCnt")),
-                rating=item.get("SubRating"),
-                year=_to_int(item.get("MovieYear")),
-                season=season, episode=episode,
-                title=item.get("MovieName") or ""))
-    if not out and last_err is not None:
-        raise SourceError(str(last_err))
+            out.append(_os_legacy_result(item, lang))
     return out
 
 
-def search_opensubtitles_api(parsed, lang, api_key, query=None):
+def search_opensubtitles_hash_legacy(lang, movie_hash, size):
+    """OpenSubtitles sem chave, só pela impressão digital.
+
+    Tudo que volta desta consulta foi feito para este arquivo
+    exato, então vem marcado hash_match (topo da lista, com selo).
+    """
+    code = LANGUAGES[lang]["os_legacy"]
+    url = ("https://rest.opensubtitles.org/search/moviehash-%s/"
+           "moviebytesize-%d/sublanguageid-%s"
+           % (movie_hash, size, code))
+    data = http_json(url, _OS_LEGACY_HEADERS)
+    out, seen = [], set()
+    if isinstance(data, list):
+        for item in data:
+            fid = item.get("IDSubtitleFile")
+            if not fid or fid in seen:
+                continue
+            seen.add(fid)
+            out.append(_os_legacy_result(item, lang, hash_match=True))
+    return out
+
+
+def search_opensubtitles_api(parsed, lang, api_key, query=None,
+                            movie_hash=None):
+    if movie_hash:
+        # Só as legendas feitas para este arquivo exato
+        # (moviehash_match=only); a resposta marca cada uma com
+        # moviehash_match=true.
+        params = {"languages": LANGUAGES[lang]["os_api"],
+                  "moviehash": movie_hash,
+                  "moviehash_match": "only"}
+        url = ("https://api.opensubtitles.com/api/v1/subtitles?"
+               + urllib.parse.urlencode(sorted(params.items())))
+        headers = {"Api-Key": api_key, "Accept": "application/json",
+                   "User-Agent": "AcharLegenda v" + VERSION}
+        data = http_json(url, headers)
+        out = []
+        for item in data.get("data", []):
+            attr = item.get("attributes", {})
+            files = attr.get("files") or []
+            if not files or attr.get("moviehash_match") is False:
+                continue
+            feat = attr.get("feature_details") or {}
+            out.append(_result(
+                "OpenSubtitles", lang,
+                attr.get("release") or files[0].get("file_name"),
+                {"kind": "os_api", "file_id": files[0].get("file_id")},
+                file_name=files[0].get("file_name") or "",
+                downloads=attr.get("download_count"),
+                rating=attr.get("ratings"),
+                year=feat.get("year"),
+                season=feat.get("season_number"),
+                episode=feat.get("episode_number"),
+                title=feat.get("title") or "",
+                subtitle_id=str(files[0].get("file_id") or ""),
+                hash_match=True))
+        return out
     params = {"query": query or parsed["title"],
               "languages": LANGUAGES[lang]["os_api"]}
     if parsed.get("season") is not None:
@@ -907,7 +969,9 @@ def search_opensubtitles_api(parsed, lang, api_key, query=None):
             year=feat.get("year"),
             season=feat.get("season_number"),
             episode=feat.get("episode_number"),
-            title=feat.get("title") or ""))
+            title=feat.get("title") or "",
+            subtitle_id=str(files[0].get("file_id") or ""),
+            hash_match=False))
     return out
 
 
@@ -1124,8 +1188,8 @@ def _to_int(value):
         return None
 
 
-def _search_jobs(parsed, lang, config, video_path):
-    """Trabalhos de busca: nome literal do arquivo + título.
+def _search_jobs(parsed, lang, config, video_path, hash_info=None):
+    """Trabalhos de busca: impressão digital + nome literal + título.
 
     Cada fonte que aceita texto livre recebe as consultas literais
     (nome exato, com espaços, título+edição) e a consulta clássica
@@ -1153,18 +1217,32 @@ def _search_jobs(parsed, lang, config, video_path):
                 continue
             add(source, kind, query, label, make_fn(kind, query))
 
+    # Impressão digital primeiro: é a busca mais certeira (legenda
+    # feita para este arquivo exato) e entra no topo com selo. Com
+    # chave oficial usa a API (moviehash_match=only); sem chave,
+    # a consulta por hash do OpenSubtitles legado.
+    movie_hash, size = hash_info or (None, 0)
+    if movie_hash:
+        if config.get("opensubtitles_key"):
+            add("OpenSubtitles (API oficial)", "hash", movie_hash,
+                "impressão digital do arquivo",
+                lambda: search_opensubtitles_api(
+                    parsed, lang, config["opensubtitles_key"],
+                    movie_hash=movie_hash))
+        add("OpenSubtitles", "hash", movie_hash,
+            "impressão digital do arquivo",
+            lambda: search_opensubtitles_hash_legacy(
+                lang, movie_hash, size))
     if config.get("opensubtitles_key"):
         add_queries(
             "OpenSubtitles (API oficial)",
             lambda kind, query: (lambda: search_opensubtitles_api(
                 parsed, lang, config["opensubtitles_key"],
                 query=None if kind == "titulo" else query)))
-    # OpenSubtitles sem chave: na consulta por título entra também o
-    # hash do arquivo (quando existe); nas literais, o texto exato.
     add_queries(
         "OpenSubtitles",
         lambda kind, query: (lambda: search_opensubtitles_legacy(
-            parsed, lang, video_path,
+            parsed, lang,
             query=None if kind == "titulo" else query)))
     if config.get("subdl_key"):
         add_queries(
@@ -1206,7 +1284,18 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
     descartada nesta rodada.
     """
     config = config or {}
-    jobs = _search_jobs(parsed, lang, config, video_path)
+    # Impressão digital do arquivo (só o código sai daqui, nunca o
+    # vídeo). Arquivo pequeno/ilegível: segue só pelo nome.
+    hash_info, hash_status = (None, 0), None
+    if video_path:
+        movie_hash, size = moviehash(video_path)
+        if movie_hash:
+            hash_info, hash_status = (movie_hash, size), "ok"
+        elif size >= 131072 or not os.path.isfile(video_path):
+            hash_status = "ilegivel"
+        else:
+            hash_status = "pequeno"  # inclui arquivo vazio (0 bytes)
+    jobs = _search_jobs(parsed, lang, config, video_path, hash_info)
     lang_label = LANGUAGES.get(lang, {}).get("label", lang)
     stem = (parsed.get("stem") or parsed.get("title") or "").strip()
     has_edition = bool(parsed.get("edition_tokens")) or \
@@ -1218,6 +1307,15 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
                 "igualzinha, mostro as outras." % title_query(parsed))
         else:
             log("Buscando pelo nome do arquivo: %s" % stem)
+    if log and hash_status == "ok":
+        log("Também buscando pela impressão digital do arquivo "
+            "(só o código é enviado, nunca o vídeo).")
+    elif log and hash_status == "pequeno":
+        log("Arquivo pequeno demais para a impressão digital; "
+            "buscando pelo nome.")
+    elif log and hash_status == "ilegivel" and video_path:
+        log("Não consegui ler o arquivo para a impressão digital; "
+            "buscando pelo nome.")
     outcomes = {}  # id do trabalho -> (found|None, erro|None)
 
     def run_one(job):
@@ -1248,16 +1346,29 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
             outcomes[job_id] = (found, error)
 
     results, errors = [], {}
+    hash_found = hash_empty = hash_error = False
     for job_id, source, kind, _query, label, _fn in jobs:
         found, error = outcomes.get(job_id, (None, "sem resposta"))
         if error is not None:
             errors["%s (%s)" % (source, label)] = error
-            if log:
+            if kind == "hash":
+                hash_error = True
+            elif log:
                 log("%s (%s): não consegui buscar agora (%s)."
                     % (source, label, error))
             continue
         if found is None:
             continue  # fonte não se aplica
+        if kind == "hash":
+            # Reconhecido pelo arquivo em si: não passa pelo filtro
+            # de nome/título (vale até com o arquivo renomeado).
+            relevant = [dict(r, found_by=[label]) for r in found]
+            if relevant:
+                hash_found = True
+            else:
+                hash_empty = True
+            results.extend(relevant)
+            continue
         # Filtra filme/episódio errado que a consulta literal trouxe.
         relevant = [dict(r, found_by=[label]) for r in found
                     if _result_relevant(r, parsed, kind)]
@@ -1272,6 +1383,16 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
                 log("%s (%s): busquei, mas não tem legenda em %s "
                     "nessa busca." % (source, label, lang_label))
         results.extend(relevant)
+    if log and hash_status == "ok":
+        if hash_found:
+            log("Impressão digital: o OpenSubtitles reconheceu este "
+                "arquivo ✔ A legenda feita para ele vem primeiro.")
+        elif hash_error:
+            log("Impressão digital: não consegui conferir agora; "
+                "buscando pelo nome.")
+        elif hash_empty:
+            log("Impressão digital: o OpenSubtitles não reconheceu "
+                "este arquivo; buscando pelo nome.")
 
     for r in results:
         match = release_match(r, parsed)
@@ -1280,32 +1401,74 @@ def search_all(parsed, lang, config=None, video_path=None, log=None,
         r["match_label"] = match["label"]
         r["similarity"] = match["similarity"]
         r["score"] = score_result(r, parsed, lang, match)
-    # Deduplica por fonte+release (a mesma legenda pode vir da busca
-    # literal e da busca por título): fica uma, lembrando os dois.
-    best = {}
+        if r.get("hash_match"):
+            # Feita para este arquivo exato: selo e topo da lista,
+            # com as outras opções continuando embaixo.
+            r["exact_match"] = True
+            r["match_level"] = 3
+            r["match_label"] = "✔ igual ao seu arquivo"
+            r["score"] += 2000
+    # Deduplica: a mesma legenda pode vir da impressão digital, da
+    # busca literal e da busca por título. Fica uma só — a do hash
+    # quando houver — lembrando todos os jeitos que acharam.
+    def _rank(r):
+        return (bool(r.get("hash_match")),
+                (r.get("download") or {}).get("kind") == "os_api",
+                r.get("score") or 0)
+
+    best, by_subtitle_id = {}, {}
     for r in results:
         key = (r["source"],
                tuple(_release_tokens(r.get("release") or
                                      r.get("file_name"))))
         current = best.get(key)
+        subtitle_id = str(r.get("subtitle_id") or "")
+        if current is None and subtitle_id:
+            current = by_subtitle_id.get((r["source"], subtitle_id))
         if current is None:
             best[key] = r
+            if subtitle_id:
+                by_subtitle_id[(r["source"], subtitle_id)] = r
             continue
+        found_by = list(current.get("found_by") or [])
         for label in r.get("found_by") or []:
-            if label not in current["found_by"]:
-                current["found_by"].append(label)
-        if (r.get("downloads") or 0) > (current.get("downloads") or 0):
-            current["downloads"] = r.get("downloads")
-        if r["score"] > current["score"]:
-            keep_found_by = current["found_by"]
-            best[key] = r
-            r["found_by"] = keep_found_by
+            if label not in found_by:
+                found_by.append(label)
+        downloads = max(current.get("downloads") or 0,
+                        r.get("downloads") or 0) or None
+        winner = r if _rank(r) > _rank(current) else current
+        winner["found_by"] = found_by
+        winner["downloads"] = downloads
+        if current.get("hash_match") or r.get("hash_match"):
+            winner["hash_match"] = True
+            winner["exact_match"] = True
+            winner["match_level"] = 3
+            winner["match_label"] = "✔ igual ao seu arquivo"
+            if winner["score"] < 2000:
+                winner["score"] += 2000
+        # Aponta as duas chaves para o vencedor.
+        for k, v in list(best.items()):
+            if v is current or v is r:
+                best[k] = winner
+        best[key] = winner
+        if subtitle_id:
+            by_subtitle_id[(r["source"], subtitle_id)] = winner
+        current_id = str(current.get("subtitle_id") or "")
+        if current_id:
+            by_subtitle_id[(current["source"], current_id)] = winner
+    unique = []
+    for r in best.values():
+        if all(r is not u for u in unique):
+            unique.append(r)
     ordered = sorted(
-        best.values(),
-        key=lambda r: (-int(bool(r.get("exact_match"))),
+        unique,
+        key=lambda r: (-int(bool(r.get("hash_match"))),
+                       -int(bool(r.get("exact_match"))),
                        -int(r.get("match_level") or 0),
                        -r["score"], -(r.get("downloads") or 0)))
-    if log and stem and has_edition:
+    if log and ordered and ordered[0].get("hash_match"):
+        pass  # já avisado no log da impressão digital
+    elif log and stem and has_edition:
         if ordered and ordered[0].get("exact_match"):
             log("Achei uma legenda igualzinha ao seu arquivo — ela "
                 "vem primeiro ✔")
@@ -1421,7 +1584,7 @@ def submenu_label(result):
     Windows, & sozinho vira atalho de teclado e some do texto).
     """
     level = int(result.get("match_level") or 0)
-    if result.get("exact_match"):
+    if result.get("hash_match") or result.get("exact_match"):
         stars = "✔ igual ao seu arquivo ★★★"
     elif level >= 2:
         stars = "★★★"

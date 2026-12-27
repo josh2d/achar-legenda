@@ -187,7 +187,7 @@ class SubmenuCacheTest(unittest.TestCase):
         c = core.submenu_cache_filename(r"C:\Filmes\Outro.mkv")
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
-        self.assertTrue(a.startswith("submenu-v6-"))
+        self.assertTrue(a.startswith("submenu-v7-"))
         self.assertTrue(a.endswith(".json"))
 
     def test_payload_ttl_e_top10(self):
@@ -253,7 +253,7 @@ class SubmenuCacheTest(unittest.TestCase):
 class SubmenuRegistryTest(unittest.TestCase):
     def test_entradas_submenu(self):
         dll = (r"C:\Users\Carlos\AppData\Local\BuscadorDeLegendas\app"
-               r"\AcharLegendaMenu-1.2.5.dll")
+               r"\AcharLegendaMenu-1.2.6.dll")
         entries = core.submenu_registry_entries(dll)
         by_key = {(k, n): v for k, n, v in entries}
         inproc = ("Software\\Classes\\CLSID\\%s\\InprocServer32"
@@ -274,14 +274,14 @@ class AcharLegendaNomeTest(unittest.TestCase):
     def test_nome_e_versao(self):
         self.assertEqual(core.APP_NAME, "Achar Legenda")
         self.assertEqual(core.MENU_LABEL, "Achar legenda")
-        self.assertEqual(core.VERSION, "1.2.5")
-        self.assertEqual(core.MENU_DLL_NAME, "AcharLegendaMenu-1.2.5.dll")
+        self.assertEqual(core.VERSION, "1.2.6")
+        self.assertEqual(core.MENU_DLL_NAME, "AcharLegendaMenu-1.2.6.dll")
         # Mesmo CLSID de antes: migracao sem duplicar item.
         self.assertEqual(core.MENU_CLSID,
                          "{7B3F2A91-4C6D-4E8A-9F21-5A8C3D6E1B47}")
 
     def test_registro_sem_nome_antigo(self):
-        dll = r"C:\App\AcharLegendaMenu-1.2.5.dll"
+        dll = r"C:\App\AcharLegendaMenu-1.2.6.dll"
         entries = core.submenu_registry_entries(dll)
         values = [v for _k, _n, v in entries]
         keys = [k for k, _n, _v in entries]
@@ -504,7 +504,7 @@ class LiteralSearchTest(unittest.TestCase):
     def test_cache_versionado_nao_reusa_v120(self):
         video = "C:\\Filmes\\" + CARLOS_EXAMPLE
         name = core.submenu_cache_filename(video)
-        self.assertTrue(name.startswith("submenu-v6-"))
+        self.assertTrue(name.startswith("submenu-v7-"))
         old_key = ("%s|pt-BR" % video).encode("utf-8")
         old_name = "submenu-%016x.json" % core._fnv1a64(old_key)
         self.assertNotEqual(name, old_name)
@@ -527,7 +527,7 @@ class LiteralSearchTest(unittest.TestCase):
 
 
 class ProcessExeTest(unittest.TestCase):
-    """v1.2.4: processo aparece como "Achar Legenda" no Gerenciador."""
+    """v1.2.6: processo aparece como "Achar Legenda" no Gerenciador."""
 
     def test_nomes_do_processo(self):
         self.assertEqual(core.PROCESS_EXE_NAME, "AcharLegenda.exe")
@@ -561,7 +561,7 @@ class ProcessExeTest(unittest.TestCase):
         import make_process_exe
         with tempfile.TemporaryDirectory() as folder:
             out = os.path.join(folder, "AcharLegenda.exe")
-            make_process_exe.make_process_exe(source, icon, out, "1.2.4")
+            make_process_exe.make_process_exe(source, icon, out, "1.2.6")
             info = make_process_exe.inspect(out)
         version = next(r for r in info["resources"] if r["type"] == 16)
         self.assertEqual(version["strings"]["FileDescription"],
@@ -570,8 +570,8 @@ class ProcessExeTest(unittest.TestCase):
                          "Achar Legenda")
         self.assertEqual(version["strings"]["OriginalFilename"],
                          "AcharLegenda.exe")
-        self.assertEqual(version["strings"]["FileVersion"], "1.2.4")
-        self.assertEqual(version["fixed"]["file_version"], "1.2.4.0")
+        self.assertEqual(version["strings"]["FileVersion"], "1.2.6")
+        self.assertEqual(version["fixed"]["file_version"], "1.2.6.0")
         self.assertIn("Python Software Foundation",
                       version["strings"]["LegalCopyright"])
         group = next(r for r in info["resources"] if r["type"] == 14)
@@ -579,3 +579,201 @@ class ProcessExeTest(unittest.TestCase):
                          [16, 20, 24, 32, 40, 48, 64, 128, 256])
         # Manifesto original preservado.
         self.assertTrue(any(r["type"] == 24 for r in info["resources"]))
+
+
+class ImpressaoDigitalTest(unittest.TestCase):
+    """v1.2.6: busca pela impressão digital (hash OpenSubtitles)."""
+
+    def _arquivo(self, folder, name, size, first_word=None):
+        path = os.path.join(folder, name)
+        with open(path, "wb") as f:
+            if first_word is not None:
+                f.write(first_word.to_bytes(8, "little"))
+            f.truncate(size)
+        return path
+
+    def test_vetor_conhecido_zeros_e_breakdance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            # 128KiB de zeros: hash = só o tamanho.
+            zeros = self._arquivo(folder, "zeros.mkv", 131072)
+            self.assertEqual(core.moviehash(zeros),
+                             ("0000000000020000", 131072))
+            # Vetor oficial breakdance.avi (12.909.756 bytes ->
+            # 8e245d9679d31e12): arquivo esparso com a primeira
+            # palavra ajustada tem que dar o mesmo hash.
+            size, alvo = 12909756, 0x8E245D9679D31E12
+            path = self._arquivo(folder, "breakdance.avi", size,
+                                 first_word=(alvo - size) % (1 << 64))
+            self.assertEqual(core.moviehash(path),
+                             ("8e245d9679d31e12", size))
+
+    def test_pequeno_e_ilegivel_nao_quebram(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pequeno = self._arquivo(folder, "pequeno.mkv", 1024)
+            self.assertEqual(core.moviehash(pequeno), (None, 1024))
+            self.assertEqual(
+                core.moviehash(os.path.join(folder, "nao-existe.mkv")),
+                (None, 0))
+            self.assertEqual(core.moviehash(folder), (None, 0))
+
+    def _jobs_hash_e_nome(self, hash_results, name_results):
+        return [
+            ("OS|hash|h", "OpenSubtitles", "hash", "h",
+             "impressão digital do arquivo",
+             lambda: [dict(r) for r in hash_results]),
+            ("X|titulo|q", "Fonte X", "titulo", "q", "título + ano",
+             lambda: [dict(r) for r in name_results]),
+        ]
+
+    def test_hash_no_topo_com_selo_e_outras_embaixo(self):
+        # Arquivo renomeado: o nome não diz nada, mas o hash
+        # reconhece. A do hash vem primeiro com selo; as outras
+        # continuam listadas; a mesma legenda vinda pelo nome não
+        # duplica (fica a do hash).
+        with tempfile.TemporaryDirectory() as folder:
+            video = self._arquivo(folder, "filme.mkv", 262144,
+                                  first_word=12345)
+            parsed = core.parse_filename("Linda.Linda.Linda.2005."
+                                         "1080p.BluRay.mkv")
+            do_hash = {"source": "OpenSubtitles", "lang": "pt-BR",
+                       "release": "Release.Qualquer.2005.srt",
+                       "file_name": "Release.Qualquer.2005.srt",
+                       "year": 2005, "downloads": 10,
+                       "subtitle_id": "999", "hash_match": True,
+                       "download": {"kind": "url",
+                                    "url": "https://x/hash.srt"}}
+            # A mesma legenda (mesmo ID) achada pelo nome, com o
+            # nome de release que a busca por título devolve.
+            mesma_pelo_nome = dict(
+                do_hash, hash_match=False, downloads=50,
+                release="Linda.Linda.Linda.2005.1080p.BluRay.srt",
+                file_name="Linda.Linda.Linda.2005.1080p.BluRay.srt")
+            outra = {"source": "Fonte X", "lang": "pt-BR",
+                     "release": "Linda.Linda.Linda.2005.1080p."
+                                "BluRay.srt",
+                     "file_name": "Linda.Linda.Linda.2005.1080p."
+                                  "BluRay.srt",
+                     "year": 2005, "downloads": 999999,
+                     "download": {"kind": "url",
+                                  "url": "https://x/outra.srt"}}
+            original = core._search_jobs
+            core._search_jobs = lambda *a, **k: self._jobs_hash_e_nome(
+                [do_hash], [mesma_pelo_nome, outra])
+            try:
+                logs = []
+                ordered, _ = core.search_all(
+                    parsed, "pt-BR", video_path=video,
+                    log=logs.append, parallel=True)
+            finally:
+                core._search_jobs = original
+            self.assertEqual(len(ordered), 2)
+            self.assertTrue(ordered[0]["hash_match"])
+            self.assertTrue(ordered[0]["exact_match"])
+            self.assertEqual(ordered[0]["match_label"],
+                             "✔ igual ao seu arquivo")
+            self.assertIn("impressão digital do arquivo",
+                          ordered[0]["found_by"])
+            self.assertIn("título + ano", ordered[0]["found_by"])
+            self.assertFalse(ordered[1].get("hash_match"))
+            self.assertTrue(any("reconheceu este arquivo" in linha
+                                for linha in logs))
+            label = core.submenu_label(ordered[0])
+            self.assertTrue(label.startswith(
+                "✔ igual ao seu arquivo ★★★ OpenSubtitles — "))
+
+    def test_hash_nao_reconhecido_busca_pelo_nome(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = self._arquivo(folder, "filme.mkv", 262144,
+                                  first_word=999)
+            parsed = core.parse_filename("Filme.2024.1080p.mkv")
+            outra = {"source": "Fonte X", "lang": "pt-BR",
+                     "release": "Filme.2024.1080p.srt",
+                     "file_name": "Filme.2024.1080p.srt",
+                     "year": 2024, "downloads": 1,
+                     "download": {"kind": "url",
+                                  "url": "https://x/a.srt"}}
+            original = core._search_jobs
+            core._search_jobs = lambda *a, **k: self._jobs_hash_e_nome(
+                [], [outra])
+            try:
+                logs = []
+                ordered, _ = core.search_all(
+                    parsed, "pt-BR", video_path=video,
+                    log=logs.append, parallel=True)
+            finally:
+                core._search_jobs = original
+            self.assertEqual(len(ordered), 1)
+            self.assertIn(
+                "Impressão digital: o OpenSubtitles não reconheceu "
+                "este arquivo; buscando pelo nome.", logs)
+
+    def test_arquivo_pequeno_log_simples(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = self._arquivo(folder, "filme.mkv", 1024)
+            parsed = core.parse_filename("Filme.2024.mkv")
+            original = core._search_jobs
+            core._search_jobs = lambda *a, **k: []
+            try:
+                logs = []
+                core.search_all(parsed, "pt-BR", video_path=video,
+                                log=logs.append)
+            finally:
+                core._search_jobs = original
+            self.assertIn(
+                "Arquivo pequeno demais para a impressão digital; "
+                "buscando pelo nome.", logs)
+
+    def test_api_oficial_usa_moviehash_match_only(self):
+        capturado = {}
+
+        def fake_http_json(url, headers=None, timeout=25):
+            capturado["url"] = url
+            return {"data": [
+                {"attributes": {
+                    "release": "Filme.2024.1080p.srt",
+                    "moviehash_match": True, "download_count": 5,
+                    "files": [{"file_id": 42,
+                               "file_name": "Filme.2024.1080p.srt"}],
+                    "feature_details": {"title": "Filme",
+                                        "year": 2024}}},
+                {"attributes": {
+                    "release": "Outra.srt", "moviehash_match": False,
+                    "files": [{"file_id": 43, "file_name": "Outra.srt"}],
+                    "feature_details": {}}}]}
+
+        original = core.http_json
+        core.http_json = fake_http_json
+        try:
+            parsed = core.parse_filename("Filme.2024.mkv")
+            out = core.search_opensubtitles_api(
+                parsed, "pt-BR", "chave", movie_hash="0123456789abcdef")
+        finally:
+            core.http_json = original
+        self.assertIn("moviehash=0123456789abcdef", capturado["url"])
+        self.assertIn("moviehash_match=only", capturado["url"])
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0]["hash_match"])
+        self.assertEqual(out[0]["subtitle_id"], "42")
+
+    def test_legado_hash_url_e_marcacao(self):
+        capturado = {}
+
+        def fake_http_json(url, headers=None, timeout=25):
+            capturado["url"] = url
+            return [{"IDSubtitleFile": "7", "SubFileName": "F.srt",
+                     "MovieName": "Filme", "MovieYear": "2024",
+                     "SubDownloadLink": "https://x/f.zip",
+                     "MatchedBy": "moviehash"}]
+
+        original = core.http_json
+        core.http_json = fake_http_json
+        try:
+            out = core.search_opensubtitles_hash_legacy(
+                "pt-BR", "0123456789abcdef", 262144)
+        finally:
+            core.http_json = original
+        self.assertIn("moviehash-0123456789abcdef", capturado["url"])
+        self.assertIn("moviebytesize-262144", capturado["url"])
+        self.assertIn("sublanguageid-pob", capturado["url"])
+        self.assertTrue(out[0]["hash_match"])
+
