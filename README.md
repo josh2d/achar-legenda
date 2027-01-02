@@ -1,125 +1,112 @@
-# Achar Legenda
+<div align="center">
 
-Versão atual: **v1.3.7** — num arquivo **.mkv**, o botão
-direito mostra **Extrair legenda embutida** logo abaixo do
-**Achar legenda**, também com setinha: abre uma caixinha com
-as legendas de dentro do MKV (português primeiro, ex.:
-"Português (Brasil) — Completa", "Português — Forçada",
-"Inglês") e você clica na faixa que quiser extrair; ela sai
-como `.srt` ao lado do vídeo, com o mesmo nome, sem precisar
-de MKVToolNix/FFmpeg instalados. Legenda de imagem (tipo
-PGS) aparece marcada como imagem e desabilitada. Só MKV
-mesmo: em MP4 e outros formatos esse item não aparece. Se o
-MKV não tiver legenda embutida, a caixinha avisa e oferece
-buscar na internet. Na janela completa, buscando em
-Português (Brasil), as legendas em inglês também são listadas,
-sempre no fim da lista, depois de todas as em português (com
-separador "— Em inglês —"; os importantes são os PT-BR). Na
-caixinha do botão direito e na pasta da série continua só
-português. Também é menos suspeito para o antivírus:
-sem executável remendado (só o `pythonw.exe` original do
-Python embutido, intacto), conteúdo embutido como recurso
-do próprio .exe (nada anexado depois do fim do arquivo),
-informações de versão completas e manifesto sem pedir
-administrador. A caixinha também não fica mais presa num
-erro velho: se uma busca falhar, abrir a caixinha de novo busca
-de novo (erro não fica guardado), "não achei" vale só 3 minutos
-e atualizar o aplicativo limpa os resultados guardados da
-caixinha (configuração e chaves ficam). Se o OpenSubtitles recusar o download com a chave (limite do dia/login, erro 403), o aplicativo tenta sozinho outro jeito de baixar a MESMA legenda antes de mostrar erro. Baixando pela janela completa, o botão **Fechar** do pop-up “Legenda pronta!” fecha o aplicativo inteiro (e **Abrir pasta** abre a pasta e também fecha); pelos caminhos do botão direito, Fechar fecha só o pop-up.
- Quando a fonte avaliou
-a legenda, a caixinha e a janela completa mostram a avaliação
-em estrelas (ex.: **★ 4,8**, de 0 a 5) e, entre legendas
-parecidas, as mais bem avaliadas vêm primeiro — a igual ao seu
-arquivo continua no topo. Também reconhece episódio com espaço:
-arquivos escritos como `S01 E01` (com espaço), `S01.E01`,
-`S01-E01`, `1x01`, `Season 1 Episode 1` ou
-`Temporada 1 Episódio 1` agora são reconhecidos; se não achar
-legenda igualzinha ao arquivo, a caixinha mostra as outras pelo
-nome/título+episódio. Também tem a **pasta da série de uma vez**:
-botão direito numa pasta → **Achar legenda** → janelinha com os
-vídeos da pasta e das subpastas (quem já tem legenda vem
-desmarcado, quem não tem vem marcado) → **Baixar legendas** baixa
-a melhor legenda de cada um, um por um, com progresso e
-resuminho no fim. Também busca pela **impressão digital
-do arquivo** (um código tirado do comecinho e do finalzinho do
-vídeo; só o código é enviado ao OpenSubtitles, nunca o vídeo),
-além de **literalmente pelo nome do arquivo** (ex.:
-`Linda.Linda.Linda.2005.1080p.BluRay.x264.AAC5.1-[YTS.GG -
-YTS.BZ]`) e pelo título/ano. Se o OpenSubtitles reconhecer a
-impressão digital, a legenda feita para o arquivo exato vem no
-topo, marcada com “✔ igual ao seu arquivo”, e as outras opções
-continuam listadas embaixo; se não reconhecer (ou o arquivo for
-pequeno demais), a busca pelo nome continua como antes.
+# 🎬 Achar Legenda
 
-Aplicativo Windows,
-feito para o Carlos: clique com o botão direito num arquivo de
-vídeo → passe o mouse em **Achar legenda** (com a logo do lado) →
-abre a caixinha com as legendas em português (Brasil) disponíveis →
-clique numa e ela é salva ao lado do vídeo, com o mesmo nome +
-`.srt`. No fim da caixinha, **Abrir Achar Legenda completo** abre a
-janela do app (busca manual, botão **Escolher pasta**,
-fontes, configurações e remover o submenu).
+### Legenda em português com o botão direito do mouse. Simples assim.
 
-- Arquivo único: `AcharLegenda.exe` (sem .bat, sem CMD, sem
-  precisar instalar Python). Dar dois cliques nele só
-  instala/atualiza o submenu, mostra um aviso curtinho que fecha
-  sozinho em poucos segundos e encerra — o submenu continua
-  funcionando no botão direito, sem janela aberta. Na primeira vez
-  ele se prepara em `%LOCALAPPDATA%\BuscadorDeLegendas` (pasta
-  interna mantida para preservar configuração/chaves/cache das
-  versões anteriores) com barrinha de progresso e instala o submenu
-  só para o usuário atual, sem pedir administrador.
-- Abrir a v1.3.7 por cima das versões anteriores migra sem duplicar: sai o item
-  “Buscar legendas”, entra “Achar legenda” com logo, mesmo CLSID,
-  configuração/chaves preservadas. Se o submenu não registrar neste
-  Windows, o app deixa o botão simples “Achar legenda” abrindo a
-  janela completa, para ninguém ficar sem botão.
-- A primeira abertura da caixinha pode demorar alguns segundos
-  buscando na internet (nome literal do arquivo + título, em
-  paralelo); depois o resultado fica guardado por 30 minutos e
-  abre rapidinho. Erro de busca não fica guardado: abrir de novo
-  tenta de novo. O cache é versionado e limpo ao atualizar:
-  resultado guardado por versão antiga não é reaproveitado.
-- No Gerenciador de Tarefas, o processo que busca/baixa/abre a
-  janela aparece como **Python** (`pythonw.exe` original do Python
-  embutido, sem remendo nenhum — a cópia renomeada das versões
-  antigas virou gatilho de antivírus e saiu na v1.3.0; atualizar
-  apaga essa cópia antiga). Parado, sem usar, não fica processo
-  nenhum aberto.
-- Para remover: abra a janela completa (pelo fim da caixinha) e
-  clique em **Remover submenu** (sai o item dos vídeos, o da
-  pasta e o de extrair do .mkv). Abrir o `AcharLegenda.exe` de novo
-  reinstala.
-- No Windows 11, itens clássicos do menu podem ficar em
-  **Mostrar mais opções**.
-- Sem assinatura digital: o Windows SmartScreen pode avisar na
-  primeira vez ("Mais informações" → "Executar assim mesmo").
+Clique com o botão direito num filme ou episódio, escolha a legenda
+e pronto: ela é salva do ladinho do vídeo, com o mesmo nome —
+o seu player reconhece sozinho. 💚
 
-## Fontes (tabela enviada pelo Carlos)
+[![⬇️ Baixar grátis para Windows](https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_Baixar_gr%C3%A1tis_para_Windows-v1.3.7-1e9e6a?style=for-the-badge)](https://github.com/josh2d/achar-legenda/releases/download/v1.3.7/AcharLegenda.1.3.7.exe)
 
-Projeto inspirado no Legendas Brasil.
+**[🌐 Conheça o site](https://josh2d.github.io/achar-legenda/)** · Windows · arquivo único · sem instalar nada antes
 
-Automáticas dentro do app: OpenSubtitles, Addic7ed (séries),
-Moviesubtitles.org (filmes) e Subtitle Cat (quando a legenda já
-existe pronta no idioma).
+</div>
 
-Com chave gratuita opcional (Configurações): OpenSubtitles (API
-oficial), SubDL e SubSource. Sem chave, essas e as demais
-(Legendei, Legendas.net, Podnapisi, TVsubtitles.net, YTS-Subs,
-Downsub) abrem a busca já preenchida no site, na
-aba **Fontes**. Nenhuma chave vem embutida; as chaves ficam só no
-`config.json` local do app.
+> [!IMPORTANT]
+> **100% gratuito e sem fins lucrativos.** 💚
+> Este aplicativo é de graça para todo mundo: **é proibido vender ou cobrar** por ele.
 
-## Segurança do download
+---
 
-Só arquivos de legenda (`.srt/.ass/.ssa/.vtt/.sub`) são extraídos de
-pacotes ZIP; executáveis e caminhos com `..` são rejeitados. Em
-pacote de temporada, o episódio certo é escolhido. Antes de
-substituir uma legenda existente, o app pergunta — no modo
-pasta, quem já tem legenda vem desmarcado e só é substituído se
-você marcar de propósito.
+## 🚀 Como usar (3 passinhos)
 
-## Créditos
+1. **Baixe e abra uma vez** o `AcharLegenda.1.3.7.exe`.
+   Ele se instala sozinho, mostra um avisinho e fecha — é assim mesmo.
+   Não precisa instalar Python nem nenhum outro programa antes.
+2. **Clique com o botão direito** num filme ou episódio e passe o mouse
+   em **“Achar legenda”**. Abre uma caixinha com as legendas em português.
+3. **Clique na legenda** que você quer. Ela baixa e fica salva ao lado
+   do vídeo, com o mesmo nome + `.srt`. É só dar play! 🍿
+
+> 💡 No Windows 11, o item pode estar escondido em **“Mostrar mais opções”**
+> no menu do botão direito.
+
+## ✨ O que ele faz por você
+
+- 🖱️ **Caixinha no botão direito** — as legendas em português aparecem
+  ali mesmo, no menu do Explorer. A que combina com o seu arquivo vem
+  primeiro, marcada com **“✔ igual ao seu arquivo”**.
+- 🎞️ **Extrair legenda embutida (só .mkv)** — logo abaixo do
+  “Achar legenda”, com a mesma setinha: escolha qual legenda de dentro
+  do vídeo quer tirar e ela sai como `.srt` do ladinho, sem precisar
+  de outro programa.
+- 📺 **Temporada inteira de uma vez** — botão direito na pasta da série
+  → **“Achar legenda”** → **“Baixar legendas”**. Ele baixa a melhor
+  legenda de cada episódio, um por um. Quem já tem legenda vem
+  desmarcado, pra não baixar à toa.
+- 🇧🇷 **Português primeiro, sempre** — na caixinha e na pasta, só
+  português. Na janela completa, as legendas em inglês também
+  aparecem, mas sempre no fim da lista, depois de todas as PT-BR.
+- ⭐ **Estrelinhas de avaliação** — quando a fonte traz nota de verdade,
+  você vê tipo **★ 4,8**. Entre legendas parecidas, as mais bem
+  avaliadas vêm primeiro. Nada de nota inventada.
+- 👆 **Impressão digital do arquivo** — ele reconhece o seu vídeo por um
+  código tirado do comecinho e do finalzinho dele (só o código é
+  enviado, **nunca o vídeo**) e acha a legenda feita pra aquele
+  arquivo exato. Se não reconhecer, busca pelo nome do arquivo e pelo
+  título — inclusive episódios escritos como `S01 E01`, `1x01` e
+  outras formas.
+
+## 🔎 De onde vêm as legendas?
+
+São **12 fontes**, separadas em três grupos:
+
+| Grupo | Fontes | Como funciona |
+|---|---|---|
+| ✅ **Automáticas** | OpenSubtitles, Addic7ed (séries), Moviesubtitles.org (filmes), Subtitle Cat | Buscam e baixam dentro do aplicativo, sem você fazer nada |
+| 🔑 **Chave gratuita opcional** | OpenSubtitles oficial, SubDL, SubSource | Com a sua chave gratuita, entram na busca automática também |
+| 🌐 **Abre busca no site** | Legendei, Legendas.net, Podnapisi, TVsubtitles.net, YTS-Subs, Downsub | Abrem a busca já preenchida no site, na aba **Fontes** |
+
+### 🔑 Chaves gratuitas (opcional)
+
+O aplicativo já busca sem chave nenhuma. Mas, com uma **chave gratuita**
+sua, mais três fontes entram na busca automática. Não precisa fazer
+nos três — pode fazer só em um:
+
+- **OpenSubtitles:** crie uma conta gratuita em `opensubtitles.com`,
+  clique no seu perfil → **API consumers** → **NEW CONSUMER**, coloque
+  qualquer nome, ative **Allow anonymous**, clique em **Save** e copie
+  a Api-Key.
+- **SubDL:** crie uma conta gratuita em `subdl.com`, abra
+  `subdl.com/panel/api` e copie a API key.
+- **SubSource:** crie uma conta gratuita em `subsource.net`, abra
+  `subsource.net/dashboard/profile` e copie a API key.
+
+**Onde colar:** botão direito num filme → **“Achar legenda”** →
+**“Abrir Achar Legenda completo”** → aba **Configurações**. Cole cada
+chave na sua caixinha e clique em **“Salvar chaves”**. Já vale na
+próxima busca.
+
+> ⚠️ A chave é como uma senha sua: **não compartilhe com ninguém**.
+> Ela fica guardada só no seu computador.
+
+## 🛡️ Avisos rapidinhos
+
+- **SmartScreen:** o aplicativo não tem assinatura digital, então o
+  Windows pode mostrar um aviso azul na primeira vez. Clique em
+  **“Mais informações” → “Executar assim mesmo”**.
+- **Antes de substituir** uma legenda que já existe, ele pergunta.
+  Nada é apagado sem você confirmar.
+- **Pra remover:** abra a janela completa (pelo fim da caixinha) e
+  clique em **Remover submenu**. Abrir o `.exe` de novo reinstala.
+- As legendas pertencem a quem as criou/traduziu e aos sites que as
+  hospedam. O aplicativo só procura e baixa a que você escolher —
+  ele não guarda nem distribui legendas. Use para conteúdo próprio,
+  liberado ou com permissão.
+
+## 🙏 Créditos
 
 | O que foi usado | Crédito / licença |
 |---|---|
@@ -139,40 +126,59 @@ você marcar de propósito.
 | YTS-Subs | Fonte de legendas (abre busca no site) |
 | Downsub | Fonte de legendas (abre busca no site) |
 
-As legendas pertencem a quem as criou/traduziu e aos sites que as
-hospedam; o aplicativo apenas procura e baixa a legenda escolhida,
-sem hospedar nem redistribuir legendas. Detalhes em
-[`LICENCAS.md`](LICENCAS.md).
+Detalhes das licenças em [`LICENCAS.md`](LICENCAS.md).
 
-Projeto inspirado no Legendas Brasil.
+*Projeto inspirado no Legendas Brasil.*
 
-## Desenvolvimento
+---
 
-- `app/app.py` — janela (Tkinter), modo instalar-e-fechar, helper
-  do submenu e download; `app/legendas_core.py` — núcleo (parse do
-  nome, fontes, download seguro, registro do menu).
-- `build/make_process_exe.py` — gera `python/AcharLegenda.exe`
-  (cópia do interpretador embutido com logo e informações de versão
-  do app) para o processo aparecer como "Achar Legenda" no
-  Gerenciador de Tarefas; `--inspect` confere os recursos do PE.
-- `build/make_logo.py` — gera a logo (balão de legenda + lupa):
-  `app/icon.png`, `app/icon.ico` multirresolução e
-  `AcharLegenda-logo.png`.
-- `build/build.sh` — monta o `AcharLegenda.exe` (launcher C + miniz
-  + Python embutido enxuto, num arquivo único que se instala sozinho).
-- `tests/test_core.py` — testes unitários:
-  `python3 -m unittest discover -s tests -v`
-- `menu/menu.c` — extensão COM do Explorer (submenu com logo via
-  `MENUITEMINFO.hbmpItem`, ícone embutido na DLL por `menu/menu.rc`);
-  sem rede na DLL: ela dispara o helper escondido
-  (`app.py --submenu-search`), que busca em paralelo e grava cache
-  JSON; clicar numa legenda dispara `app.py --download-cached`
-  (download fora do Explorer) e “Abrir Achar Legenda completo”
-  dispara `app.py --gui`.
-- `build/test-wine.sh` — teste de ponta a ponta no Wine: cópia
-  limpa (exe instala e fecha sozinho, submenu registrado), migração
-  simulada da v1.1.0 sem duplicar, harness COM
-  (`tests/menu_harness.c`) carregando a DLL de verdade, conferindo
-  texto/logo do item, montando a caixinha e invocando uma legenda,
-  com busca/download reais; janela completa abrindo e ficando
-  aberta; remover/instalar.
+<details>
+<summary>🔧 <b>Pra quem gosta da parte técnica</b> (clique pra abrir)</summary>
+
+- **Arquivo único:** `AcharLegenda.exe`, sem .bat, sem CMD e sem
+  precisar de Python instalado. Abrir instala/atualiza o submenu,
+  mostra um aviso curtinho que fecha sozinho e encerra — o submenu
+  continua no botão direito, sem janela aberta.
+- Instala só para o usuário atual, sem pedir administrador, em
+  `%LOCALAPPDATA%\BuscadorDeLegendas` (pasta interna mantida para
+  preservar configuração, chaves e cache das versões anteriores),
+  ocupando cerca de 43 MB, sem ficar crescendo. As legendas baixadas
+  ficam ao lado do vídeo, não nessa pasta.
+- Atualizar por cima das versões anteriores migra sem duplicar e
+  preserva configuração e chaves. Se o submenu não registrar neste
+  Windows, fica o botão simples “Achar legenda” abrindo a janela
+  completa, para ninguém ficar sem botão.
+- A primeira abertura da caixinha pode demorar alguns segundos
+  buscando na internet; depois o resultado fica guardado por
+  30 minutos e abre rapidinho. Erro de busca não fica guardado:
+  abrir de novo tenta de novo.
+- Se o OpenSubtitles recusar o download com a chave (limite do
+  dia/login), o aplicativo tenta sozinho outro jeito de baixar a
+  **mesma** legenda antes de mostrar erro.
+- Baixando pela janela completa, o botão **Fechar** do pop-up
+  “Legenda pronta!” fecha o aplicativo inteiro; pelos caminhos do
+  botão direito, fecha só aquele pop-up.
+- No Gerenciador de Tarefas, enquanto roda, o processo aparece como
+  **Python** (`pythonw.exe` original do Python embutido, sem remendo
+  nenhum). Parado, não fica processo nenhum aberto.
+- **Segurança do download:** só arquivos de legenda
+  (`.srt/.ass/.ssa/.vtt/.sub`) são extraídos de pacotes ZIP;
+  executáveis e caminhos com `..` são rejeitados. Em pacote de
+  temporada, o episódio certo é escolhido.
+- **Código:** `app/app.py` (janela e helpers) e
+  `app/legendas_core.py` (busca, fontes e download seguro);
+  `menu/menu.c` é a extensão do menu do Explorer, sem rede nela —
+  quem busca é um ajudante escondido, fora do Explorer.
+- **Testes:** `python3 -m unittest discover -s tests -v` e
+  `build/test-wine.sh` (ponta a ponta no Wine).
+- **Build:** `build/build.sh` monta o `AcharLegenda.exe`
+  (launcher em C + miniz + Python embutido enxuto, num arquivo único
+  que se instala sozinho).
+
+</details>
+
+<div align="center">
+
+Feito com 💚 por **josh2d** · [🌐 Site](https://josh2d.github.io/achar-legenda/) · [⬇️ Baixar a v1.3.7](https://github.com/josh2d/achar-legenda/releases/download/v1.3.7/AcharLegenda.1.3.7.exe)
+
+</div>
